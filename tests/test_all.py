@@ -64,6 +64,10 @@ def run_script(name, lines, **kw):
 
 
 class DecoderTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build.ensure_rsrc()
+
     def test_lengths_match_capstone(self):
         import capstone
         from analyze import Analysis

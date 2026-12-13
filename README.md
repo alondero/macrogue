@@ -64,6 +64,17 @@ Developer options: `--headless` (no window; virtual time runs as fast as possibl
 `tools/bmp2png.py` converts screenshots to PNG. `recomp/survey.py build/MacRogue.rsrc` lists the
 traps the code uses.
 
+## Git worktrees
+
+`.worktreeinclude` prepares worktrees created by Buildmesh and other worktree-aware agent tools.
+Buildmesh reads each non-comment line as a literal repository-root-relative file or directory path
+(not a gitignore pattern) and copies existing paths into each new worktree. Here that supplies the
+local game archive, the Python virtual environment, the cached `unar` tools and the local machine
+notes. Missing paths are skipped, so another machine can still provide or regenerate them manually.
+
+Generated outputs (`build/`, `macrogue.exe`), save data and crash dumps are deliberately not copied.
+Buildmesh writes agent hook files such as `.devin/hooks.v1.json` into each worktree itself.
+
 ## Layout
 
 | Path | Contents |
