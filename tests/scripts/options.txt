@@ -1,0 +1,10 @@
+wait 1200
+mousedown 59 10
+wait 10
+mousemove 70 76
+wait 10
+screenshot build/menu1.bmp
+mouseup
+wait 60
+screenshot build/options.bmp
+quit

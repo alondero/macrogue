@@ -1,0 +1,13 @@
+wait 1200
+cmd n
+wait 60
+click 226 164
+wait 60
+click 154 305
+wait 600
+type kkkhhh
+wait 120
+type Z
+wait 60
+screenshot build/shot5.bmp
+quit

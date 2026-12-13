@@ -1,0 +1,9 @@
+wait 1200
+cmd n
+wait 60
+click 226 164
+wait 60
+click 154 305
+wait 600
+screenshot build/shot4.bmp
+quit

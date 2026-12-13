@@ -1,0 +1,90 @@
+/* Window Manager internals shared with Event/Menu/Dialog/Control managers. */
+#pragma once
+#include "qd.h"
+
+#define W_KIND 108
+#define W_VISIBLE 110
+#define W_HILITED 111
+#define W_GOAWAY 112
+#define W_SPARE 113
+#define W_STRUC 114
+#define W_CONT 118
+#define W_UPDATE 122
+#define W_DEFPROC 126
+#define W_DATA 130
+#define W_TITLE 134
+#define W_TITLEW 138
+#define W_CTLLIST 140
+#define W_NEXT 144
+#define W_PIC 148
+#define W_REFCON 152
+#define W_SIZE 156
+
+enum { inDesk = 0, inMenuBar = 1, inSysWindow = 2, inContent = 3, inDrag = 4, inGrow = 5,
+       inGoAway = 6, inZoomIn = 7, inZoomOut = 8 };
+
+uint32_t wm_front(void);
+/* A port's portBits.bounds origin already includes the window's screen position. */
+static inline Point wm_to_local(uint32_t port, Point g) {
+    Point o = port_origin(port);
+    return (Point){(int16_t)(g.v + o.v), (int16_t)(g.h + o.h)};
+}
+static inline Point wm_to_global(uint32_t port, Point l) {
+    Point o = port_origin(port);
+    return (Point){(int16_t)(l.v - o.v), (int16_t)(l.h - o.h)};
+}
+uint32_t wm_new_window(uint32_t storage, Rect bounds, const char *title, int visible, int procID,
+                       uint32_t behind, int goAway, uint32_t refCon, int color);
+void wm_dispose(uint32_t w, int free_storage);
+void wm_show(uint32_t w, int show);
+void wm_select(uint32_t w);
+void wm_invalidate_global(uint32_t w, const HRgn *global);
+int wm_find(Point pt, uint32_t *win);
+int wm_next_update(uint32_t *win);
+int wm_next_activate(uint32_t *win, int *activate);
+Rect wm_content_global(uint32_t w);
+void wm_draw_frames(void);
+void wm_menu_bar_changed(void);
+void wm_redraw_all(void);
+int wm_proc_id(uint32_t w);
+void wm_save_under(Rect r, uint32_t **buf);
+void wm_restore_under(Rect r, uint32_t *buf);
+void wm_track_pump(void);
+
+/* menus (drawn by menu.c on the WM's behalf) */
+void menu_draw_bar(void);
+
+/* controls (control.c) */
+void ctl_draw_all(uint32_t w);
+void ctl_dispose_all(uint32_t w);
+
+/* dialogs */
+int dialog_is(uint32_t w);
+void dialog_draw(uint32_t w);
+
+/* events (event.c) */
+int ev_get(uint16_t mask, uint32_t ev, int remove);
+int ev_wait(uint16_t mask, uint32_t ev, uint32_t sleep_ticks);
+
+/* text layout shared by dialogs and TextEdit (te.c) */
+void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, int face);
+
+/* popup menus (menu.c) */
+uint32_t menu_load(int16_t id);
+int menu_count_items(uint32_t m);
+void menu_item_text(uint32_t m, int item, char *out, int max);
+int menu_popup_select(uint32_t m, int left, int top, int cur);
+
+/* controls used by dialogs (control.c) */
+int ctl_track(uint32_t c, Point pt);
+void ctl_redraw(uint32_t c, int part);
+int ctl_test(uint32_t c, Point pt);
+uint32_t ctl_new(uint32_t w, Rect r, const char *title, int vis, int value, int min, int max, int proc,
+                 uint32_t refcon);
+void ctl_set_rect(uint32_t c, Rect r);
+
+/* desk accessory windows (drvr.c) */
+int drvr_window_event(uint32_t w, uint32_t ev);
+int wm_find_part(Point pt, uint32_t *win);
+void wm_drag(uint32_t w, Point start);
+int wm_track_goaway(uint32_t w);

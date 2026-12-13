@@ -1,0 +1,20 @@
+# Original game files and anything derived from them: supplied by each user, never committed
+mac_rogue.image_.sit
+*.sit
+*.image
+*.rsrc
+build/
+macrogue.exe
+MacRogueData/
+
+# Downloaded third-party tool (fetched by tools/fetch_unar.py)
+tools/unar/
+
+# Local environment and tooling
+.venv/
+__pycache__/
+*.pyc
+.claude/
+CLAUDE.local.md
+bash.exe.stackdump
+*.stackdump
