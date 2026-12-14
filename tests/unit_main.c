@@ -90,7 +90,7 @@ static int count_dark_pixels(Rect r) {
     int n = 0;
     for (int y = r.top; y < r.bottom; y++)
         for (int x = r.left; x < r.right; x++)
-            if ((RD32(LAYOUT_SCREEN_BASE + (y * SCREEN_W + x) * 4) & 0xFFFFFF) != 0xFFFFFF) n++;
+            if (wm_screen_pixel(x, y) != 0xFFFFFF) n++;
     return n;
 }
 
@@ -133,6 +133,138 @@ static void test_dialog_icon_item_is_drawn(void) {
     TRAP(0xA983);
 }
 
+/* ---- window manager: native windows -------------------------------------------------------- */
+static uint32_t new_cwindow(Rect bounds, const char *title, int proc, int goaway) {
+    uint32_t t = sys_alloc(256), r = sys_alloc(8);
+    c_to_pstr(title, t);
+    wr_rect(r, bounds);
+    PUSH32(0);
+    PUSH32(0);
+    PUSH32(r);
+    PUSH32(t);
+    PUSH16(0x0100);
+    PUSH16((uint16_t)proc);
+    PUSH32(0xFFFFFFFFu);
+    PUSH16(goaway ? 0x0100 : 0);
+    PUSH32(0);
+    TRAP(0xAA45);
+    return POP32();
+}
+
+static void dispose_window(uint32_t w) {
+    PUSH32(w);
+    TRAP(0xA914);
+}
+
+static void paint_port_rect(uint32_t w) {
+    PUSH32(w);
+    TRAP(0xA873);
+    PUSH32(w + PORT_RECT);
+    TRAP(0xA8A2);
+}
+
+static int get_next_event(uint32_t ev) {
+    PUSH16(0);
+    PUSH16(1 << evMouseDown);
+    PUSH32(ev);
+    TRAP(0xA970);
+    return (POP16() >> 8) != 0;
+}
+
+static int find_window(Point pt, uint32_t *win) {
+    uint32_t wp = sys_alloc(4);
+    PUSH16(0);
+    PUSH32(pt_to_l(pt));
+    PUSH32(wp);
+    TRAP(0xA92C);
+    *win = RD32(wp);
+    return (int16_t)POP16();
+}
+
+/* Each window keeps its whole content, even where another window covers it on screen, because
+ * native windows can be stacked in any order the user chooses. */
+static void test_covered_window_keeps_its_pixels(void) {
+    uint32_t back = new_cwindow(mkrect(60, 40, 200, 240), "Back", 4, 0);
+    uint32_t front = new_cwindow(mkrect(100, 100, 300, 340), "Front", 4, 0);
+    paint_port_rect(back);
+    CHECK(wm_content_pixel(back, 150, 100) == 0x000000);
+    CHECK(wm_content_pixel(front, 10, 10) == 0xFFFFFF);
+    dispose_window(front);
+    dispose_window(back);
+}
+
+/* A window can sit partly past the edge of the Mac screen (dragged onto another monitor). */
+static void test_window_draws_past_screen_edge(void) {
+    uint32_t w = new_cwindow(mkrect(400, 560, 560, 760), "Edge", 4, 0);
+    paint_port_rect(w);
+    CHECK(wm_content_pixel(w, 150, 50) == 0x000000);
+    dispose_window(w);
+}
+
+/* The native close button arrives as a mouse-down that FindWindow reports as the go-away box. */
+static void test_native_close_reaches_track_go_away(void) {
+    uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Closable", 4, 1);
+    uint32_t ev = sys_alloc(16);
+    plat_post_mouse_down((Point){60, 40}, w, inGoAway, 0);
+    CHECK(get_next_event(ev) && RD16(ev) == evMouseDown);
+    uint32_t hit;
+    CHECK(find_window(rd_pt(ev + 10), &hit) == inGoAway);
+    CHECK(hit == w);
+    PUSH16(0);
+    PUSH32(w);
+    PUSH32(RD32(ev + 10));
+    TRAP(0xA91E);
+    CHECK((POP16() >> 8) != 0);
+    dispose_window(w);
+}
+
+/* A native resize arrives as a grow-box click; GrowWindow answers with the new size, clamped to
+ * the limits the game passes. */
+static void test_native_resize_reaches_grow_window(void) {
+    uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Map", 8, 1);
+    uint32_t ev = sys_alloc(16), limits = sys_alloc(8);
+    wr_rect(limits, mkrect(100, 100, 500, 900));
+    plat_post_mouse_down((Point){60, 40}, w, inGrow, (600u << 16) | 700u);
+    CHECK(get_next_event(ev) && RD16(ev) == evMouseDown);
+    uint32_t hit;
+    CHECK(find_window(rd_pt(ev + 10), &hit) == inGrow);
+    CHECK(hit == w);
+    PUSH32(0);
+    PUSH32(w);
+    PUSH32(RD32(ev + 10));
+    PUSH32(limits);
+    TRAP(0xA92B);
+    CHECK(POP32() == ((500u << 16) | 700u));
+    dispose_window(w);
+}
+
+/* A native menu choice arrives as a menu-bar click; MenuSelect answers with the chosen item. */
+static void test_native_menu_reaches_menu_select(void) {
+    uint32_t ev = sys_alloc(16);
+    plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, (2u << 16) | 3u);
+    CHECK(get_next_event(ev) && RD16(ev) == evMouseDown);
+    uint32_t hit;
+    CHECK(find_window(rd_pt(ev + 10), &hit) == inMenuBar);
+    PUSH32(0);
+    PUSH32(RD32(ev + 10));
+    TRAP(0xA93D);
+    CHECK(POP32() == ((2u << 16) | 3u));
+}
+
+/* A click comes from one native window, which may be stacked differently from the Mac's list. */
+static void test_click_belongs_to_the_window_it_landed_in(void) {
+    uint32_t back = new_cwindow(mkrect(60, 40, 200, 240), "Back", 4, 0);
+    uint32_t front = new_cwindow(mkrect(100, 100, 300, 340), "Front", 4, 0);
+    uint32_t ev = sys_alloc(16);
+    plat_post_mouse_down((Point){150, 150}, back, 0, 0);
+    CHECK(get_next_event(ev) && RD16(ev) == evMouseDown);
+    uint32_t hit;
+    CHECK(find_window(rd_pt(ev + 10), &hit) == inContent);
+    CHECK(hit == back);
+    dispose_window(front);
+    dispose_window(back);
+}
+
 typedef void (*TestFn)(void);
 static const struct { const char *name; TestFn fn; } tests[] = {
     {"hr_copy_of_empty_region", test_hr_copy_of_empty_region},
@@ -142,6 +274,12 @@ static const struct { const char *name; TestFn fn; } tests[] = {
     {"strs_pool_is_loaded", test_strs_pool_is_loaded},
     {"modal_dialog_click_hits_button", test_modal_dialog_click_hits_button},
     {"dialog_icon_item_is_drawn", test_dialog_icon_item_is_drawn},
+    {"covered_window_keeps_its_pixels", test_covered_window_keeps_its_pixels},
+    {"window_draws_past_screen_edge", test_window_draws_past_screen_edge},
+    {"native_close_reaches_track_go_away", test_native_close_reaches_track_go_away},
+    {"native_resize_reaches_grow_window", test_native_resize_reaches_grow_window},
+    {"native_menu_reaches_menu_select", test_native_menu_reaches_menu_select},
+    {"click_belongs_to_the_window_it_landed_in", test_click_belongs_to_the_window_it_landed_in},
 };
 
 int main(int argc, char **argv) {

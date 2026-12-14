@@ -43,16 +43,14 @@ int wm_find(Point pt, uint32_t *win);
 int wm_next_update(uint32_t *win);
 int wm_next_activate(uint32_t *win, int *activate);
 Rect wm_content_global(uint32_t w);
-void wm_draw_frames(void);
-void wm_menu_bar_changed(void);
 void wm_redraw_all(void);
 int wm_proc_id(uint32_t w);
-void wm_save_under(Rect r, uint32_t **buf);
-void wm_restore_under(Rect r, uint32_t *buf);
 void wm_track_pump(void);
 
-/* menus (drawn by menu.c on the WM's behalf) */
-void menu_draw_bar(void);
+/* Every mouse-down handed to the game is noted, so FindWindow can tell which native window it
+ * came from and what a native close, resize or menu choice stands for. */
+void wm_note_mouse_down(const HostEvent *e);
+uint32_t wm_take_menu_choice(Point where);
 
 /* controls (control.c) */
 void ctl_draw_all(uint32_t w);
@@ -71,8 +69,6 @@ void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, i
 
 /* popup menus (menu.c) */
 uint32_t menu_load(int16_t id);
-int menu_count_items(uint32_t m);
-void menu_item_text(uint32_t m, int item, char *out, int max);
 int menu_popup_select(uint32_t m, int left, int top, int cur);
 
 /* controls used by dialogs (control.c) */
@@ -88,3 +84,8 @@ int drvr_window_event(uint32_t w, uint32_t ev);
 int wm_find_part(Point pt, uint32_t *win);
 void wm_drag(uint32_t w, Point start);
 int wm_track_goaway(uint32_t w);
+
+/* pixels as 0xRRGGBB: a window's content at local (h, v) from its top-left, and the screen as
+ * it would be seen at global (h, v) */
+uint32_t wm_content_pixel(uint32_t w, int h, int v);
+uint32_t wm_screen_pixel(int h, int v);

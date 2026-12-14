@@ -119,7 +119,7 @@ uint32_t classic_color(int32_t c) {
 
 /* ---- surfaces ---------------------------------------------------------------------- */
 static Surface screen_surface(void) {
-    Surface s = {LAYOUT_SCREEN_BASE, SCREEN_W * 4, 32, mkrect(0, 0, SCREEN_H, SCREEN_W), 0};
+    Surface s = {LAYOUT_SCREEN_BASE, SCREEN_BUF_W * 4, 32, mkrect(0, 0, SCREEN_BUF_H, SCREEN_BUF_W), 0};
     return s;
 }
 
@@ -139,9 +139,11 @@ static Surface surface_from_bits(uint32_t bm) {
         s.ctab = 0;
     }
     if (s.base == LAYOUT_SCREEN_BASE) {
+        if (wm_window_surface(bm, &s)) return s;
         Rect b = s.bounds;
         s = screen_surface();
-        s.bounds = b;
+        s.bounds = mkrect(b.top, b.left, b.top + (b.bottom - b.top < SCREEN_BUF_H ? b.bottom - b.top : SCREEN_BUF_H),
+                          b.left + (b.right - b.left < SCREEN_BUF_W ? b.right - b.left : SCREEN_BUF_W));
     }
     if (s.depth != 1 && s.depth != 2 && s.depth != 4 && s.depth != 8 && s.depth != 16 && s.depth != 32) s.depth = 8;
     return s;
@@ -156,9 +158,12 @@ Surface port_surface(uint32_t port) {
 
 Rect port_rect(uint32_t port) { return rd_rect(port + PORT_RECT); }
 
+/* From the Mac bitmap's own bounds: a window's surface is its private pixels, but local and
+ * global coordinates still relate through the screen-shaped bounds the Mac sees. */
 Point port_origin(uint32_t port) {
-    Surface s = port_surface(port);
-    Point p = {s.bounds.top, s.bounds.left};
+    uint32_t bm = port_is_color(port) ? deref(RD32(port + CPORT_PIXMAP)) : port + 2;
+    Rect b = rd_rect(bm + 6);
+    Point p = {b.top, b.left};
     return p;
 }
 
@@ -169,12 +174,12 @@ static inline uint32_t px_addr(const Surface *s, int px, int py) {
 static uint32_t surf_get_raw(const Surface *s, int px, int py) {
     uint32_t a = px_addr(s, px, py);
     switch (s->depth) {
-    case 1: return (RD8(a) >> (7 - (px & 7))) & 1;
-    case 2: return (RD8(a) >> (6 - 2 * (px & 3))) & 3;
-    case 4: return (RD8(a) >> ((px & 1) ? 0 : 4)) & 15;
-    case 8: return RD8(a);
-    case 16: return RD16(a);
-    default: return RD32(a) & 0xFFFFFF;
+    case 1: return (PX_RD8(a) >> (7 - (px & 7))) & 1;
+    case 2: return (PX_RD8(a) >> (6 - 2 * (px & 3))) & 3;
+    case 4: return (PX_RD8(a) >> ((px & 1) ? 0 : 4)) & 15;
+    case 8: return PX_RD8(a);
+    case 16: return PX_RD16(a);
+    default: return PX_RD32(a) & 0xFFFFFF;
     }
 }
 
@@ -201,12 +206,12 @@ static uint32_t rgb_to_raw(const Surface *s, uint32_t rgb) {
 static void surf_put_raw(const Surface *s, int px, int py, uint32_t v) {
     uint32_t a = px_addr(s, px, py);
     switch (s->depth) {
-    case 1: { int sh = 7 - (px & 7); WR8(a, (RD8(a) & ~(1u << sh)) | ((v & 1) << sh)); break; }
-    case 2: { int sh = 6 - 2 * (px & 3); WR8(a, (RD8(a) & ~(3u << sh)) | ((v & 3) << sh)); break; }
-    case 4: { int sh = (px & 1) ? 0 : 4; WR8(a, (RD8(a) & ~(15u << sh)) | ((v & 15) << sh)); break; }
-    case 8: WR8(a, v); break;
-    case 16: WR16(a, v); break;
-    default: WR32(a, v & 0xFFFFFF); break;
+    case 1: { int sh = 7 - (px & 7); PX_WR8(a, (PX_RD8(a) & ~(1u << sh)) | ((v & 1) << sh)); break; }
+    case 2: { int sh = 6 - 2 * (px & 3); PX_WR8(a, (PX_RD8(a) & ~(3u << sh)) | ((v & 3) << sh)); break; }
+    case 4: { int sh = (px & 1) ? 0 : 4; PX_WR8(a, (PX_RD8(a) & ~(15u << sh)) | ((v & 15) << sh)); break; }
+    case 8: PX_WR8(a, v); break;
+    case 16: PX_WR16(a, v); break;
+    default: PX_WR32(a, v & 0xFFFFFF); break;
     }
 }
 
@@ -398,7 +403,7 @@ static void qd_init_screen(void) {
     WR32(LM_DeviceList, g_main_gdevice_h);
     WR32(LM_TheGDevice, g_main_gdevice_h);
     /* desktop background */
-    for (uint32_t i = 0; i < SCREEN_W * SCREEN_H; i++) WR32(LAYOUT_SCREEN_BASE + i * 4, 0x808080);
+    for (uint32_t i = 0; i < SCREEN_BUF_W * SCREEN_BUF_H; i++) WR32(LAYOUT_SCREEN_BASE + i * 4, 0x808080);
 }
 
 void port_init(uint32_t port, int color) {

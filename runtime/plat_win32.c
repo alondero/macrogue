@@ -1,17 +1,20 @@
-/* Win32 host platform: window, framebuffer presentation, input, timing. */
+/* Win32 host platform: native windows, menu bar, input, timing, file dialogs, test scripts.
+ *
+ * Every Mac window is a native window whose client area shows that window's own pixels, scaled.
+ * Mac global coordinates map onto the desktop's work area: global (h, v) is desktop pixel
+ * (desk.x + h * scale, desk.y + v * scale). The main window carries the game's menus as a native
+ * menu bar and owns the other windows, so panels and dialogs stay above it. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <windowsx.h>
 #include <commdlg.h>
-#include "runtime.h"
+#include "wm.h"
 
 bool plat_headless;
-static HWND hwnd;
 static int scale = 2;
-static uint32_t *dib;
-static BITMAPINFO bmi;
+static POINT desk;
 static LARGE_INTEGER freq, t0;
 static double virtual_ms;
-static uint32_t last_present_tick = 0xFFFFFFFF;
 static DWORD last_present_ms;
 static Point mouse;
 static int button;
@@ -37,15 +40,25 @@ void plat_sleep_ms(int ms) {
     else Sleep((DWORD)ms);
 }
 
-static void push_event(int what, uint32_t msg, uint16_t mods) {
+static void push_full(int what, uint32_t msg, uint16_t mods, Point where, uint32_t win, int part, uint32_t result) {
     int n = (qtail + 1) % QSIZE;
     if (n == qhead) return;
     HostEvent *e = &queue[qtail];
+    memset(e, 0, sizeof *e);
     e->what = what;
     e->message = msg;
-    e->where = mouse;
+    e->where = where;
     e->modifiers = mods;
+    e->win = win;
+    e->part = part;
+    e->result = result;
     qtail = n;
+}
+
+static void push_event(int what, uint32_t msg, uint16_t mods) { push_full(what, msg, mods, mouse, 0, 0, 0); }
+
+void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result) {
+    push_full(evMouseDown, 0, plat_modifiers() & ~modBtnState, where, win, part, result);
 }
 
 int plat_next_event(HostEvent *ev, int remove) {
@@ -111,7 +124,7 @@ static int special_char(int vk) {
 
 uint16_t plat_modifiers(void) {
     uint16_t m = 0;
-    if (button) m |= 0; else m |= modBtnState;
+    if (!button) m |= modBtnState;
     if (!plat_headless) {
         if (GetKeyState(VK_CONTROL) & 0x8000) m |= modCmdKey;
         if (GetKeyState(VK_SHIFT) & 0x8000) m |= modShiftKey;
@@ -128,37 +141,484 @@ static void set_key(int mac, int down) {
     else keymap[mac >> 3] &= (uint8_t)~(1 << (mac & 7));
 }
 
+/* Mac text is Mac Roman (code page 10000). */
+static void mac_to_wide(const char *s, WCHAR *out, int n) {
+    if (!MultiByteToWideChar(10000, 0, s, -1, out, n)) MultiByteToWideChar(CP_ACP, 0, s, -1, out, n);
+}
+
+static int wide_to_mac(WCHAR c) {
+    if (c < 0x80) return c;
+    char b[4];
+    BOOL lossy = FALSE;
+    int n = WideCharToMultiByte(10000, 0, &c, 1, b, sizeof b, NULL, &lossy);
+    return n == 1 && !lossy ? (uint8_t)b[0] : '?';
+}
+
+static void wide_to_utf8(const WCHAR *s, char *out, int n) {
+    if (!WideCharToMultiByte(CP_UTF8, 0, s, -1, out, n, NULL, NULL)) out[0] = 0;
+}
+
+static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+/* ---- native windows ---------------------------------------------------------------------- */
+#define MAXHOST 64
+typedef struct {
+    HWND hwnd;
+    uint32_t macw;
+    int proc, go_away, grow;
+    char title[256];
+    Rect content;      /* Mac global coordinates */
+    uint32_t pixels;   /* Mac address of pw x ph 32-bit pixels */
+    int pw, ph;
+    uint32_t *dib;
+    int dib_cap;
+    int in_sizemove, size_pending;
+} HostWin;
+
+static HostWin hosts[MAXHOST];   /* id = index + 1 */
+static int main_id;
+static int syncing;              /* the runtime is changing native windows itself */
+static int grow_tracking, grow_w, grow_h;
+static const WCHAR CLASS_NAME[] = L"MacRogueWindow";
+
+static HostWin *host(int id) { return id > 0 && id <= MAXHOST && hosts[id - 1].hwnd ? &hosts[id - 1] : NULL; }
+static int host_id(const HostWin *hw) { return (int)(hw - hosts) + 1; }
+
+static HostWin *host_of(HWND h) {
+    LONG_PTR id = GetWindowLongPtrW(h, GWLP_USERDATA);
+    HostWin *hw = host((int)id);
+    return hw && hw->hwnd == h ? hw : NULL;
+}
+
+static HWND main_hwnd(void) {
+    HostWin *m = host(main_id);
+    return m ? m->hwnd : NULL;
+}
+
+/* Native frames for the Mac window kinds: the main window is an application window; untitled
+ * boxes (procID 2, 3) are plain borders; dialog boxes (1, 5) are captioned popups; document
+ * windows are tool windows (small captions, no taskbar buttons), resizable if they have a grow box. */
+static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) {
+    DWORD sizing = hw->grow ? WS_THICKFRAME | WS_MAXIMIZEBOX : 0;
+    if (is_main) {
+        *style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | sizing;
+        *ex = 0;
+    } else if (hw->proc == 2 || hw->proc == 3) {
+        *style = WS_POPUP | WS_BORDER;
+        *ex = 0;
+    } else if (hw->proc == 1 || hw->proc == 5) {
+        *style = WS_POPUP | WS_CAPTION;
+        *ex = WS_EX_DLGMODALFRAME;
+    } else {
+        *style = WS_OVERLAPPED | WS_CAPTION | (hw->go_away ? WS_SYSMENU : 0) | sizing;
+        *ex = WS_EX_TOOLWINDOW;
+    }
+}
+
+static void apply_title(HostWin *hw) {
+    int titled = !(hw->proc == 1 || hw->proc == 2 || hw->proc == 3);
+    WCHAR w[256];
+    mac_to_wide(titled && hw->title[0] ? hw->title : "Mac Rogue", w, 256);
+    syncing++;
+    SetWindowTextW(hw->hwnd, w);
+    syncing--;
+}
+
+/* Move and size the native window so its client area covers the Mac content, allowing for the
+ * frame, the menu bar (which may wrap) and a scaled position that is off by less than a pixel. */
+static void place(HostWin *hw) {
+    if (!hw->hwnd || IsIconic(hw->hwnd)) return;
+    RECT want = {desk.x + hw->content.left * scale, desk.y + hw->content.top * scale, 0, 0};
+    want.right = want.left + hw->pw * scale;
+    want.bottom = want.top + hw->ph * scale;
+    int ww = want.right - want.left, wh = want.bottom - want.top;
+    RECT cr;
+    POINT o = {0, 0};
+    GetClientRect(hw->hwnd, &cr);
+    ClientToScreen(hw->hwnd, &o);
+    if (abs(o.x - want.left) < scale && abs(o.y - want.top) < scale && abs(cr.right - ww) < scale &&
+        abs(cr.bottom - wh) < scale)
+        return;
+    syncing++;
+    if (IsZoomed(hw->hwnd)) ShowWindow(hw->hwnd, SW_SHOWNOACTIVATE);
+    RECT wr = want;
+    AdjustWindowRectEx(&wr, (DWORD)GetWindowLongW(hw->hwnd, GWL_STYLE), GetMenu(hw->hwnd) != NULL,
+                       (DWORD)GetWindowLongW(hw->hwnd, GWL_EXSTYLE));
+    SetWindowPos(hw->hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    GetClientRect(hw->hwnd, &cr);
+    o = (POINT){0, 0};
+    ClientToScreen(hw->hwnd, &o);
+    int dx = want.left - o.x, dy = want.top - o.y, dw = ww - cr.right, dh = wh - cr.bottom;
+    if (dx || dy || dw || dh) {
+        RECT now;
+        GetWindowRect(hw->hwnd, &now);
+        SetWindowPos(hw->hwnd, NULL, now.left + dx, now.top + dy, now.right - now.left + dw, now.bottom - now.top + dh,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    syncing--;
+}
+
+static void restyle(HostWin *hw) {
+    DWORD st, ex;
+    host_style(hw, host_id(hw) == main_id, &st, &ex);
+    DWORD keep = (DWORD)GetWindowLongW(hw->hwnd, GWL_STYLE) & (WS_VISIBLE | WS_DISABLED | WS_MAXIMIZE | WS_MINIMIZE);
+    syncing++;
+    SetWindowLongW(hw->hwnd, GWL_STYLE, (LONG)(st | keep));
+    SetWindowLongW(hw->hwnd, GWL_EXSTYLE, (LONG)ex);
+    SetWindowPos(hw->hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    syncing--;
+    place(hw);
+}
+
+/* Show a window's pixels, scaled; anything past them (while a resize is pending) is white. */
+static void blit(HostWin *hw, HDC dc) {
+    RECT cr;
+    GetClientRect(hw->hwnd, &cr);
+    int dw = 0, dh = 0;
+    if (hw->pixels && hw->pw > 0 && hw->ph > 0) {
+        int n = hw->pw * hw->ph;
+        if (n > hw->dib_cap) {
+            free(hw->dib);
+            hw->dib = (uint32_t *)malloc(sizeof(uint32_t) * n);
+            hw->dib_cap = n;
+        }
+        const uint8_t *src = mem + hw->pixels;
+        for (int i = 0; i < n; i++, src += 4) hw->dib[i] = ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
+        BITMAPINFO bi;
+        memset(&bi, 0, sizeof bi);
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = hw->pw;
+        bi.bmiHeader.biHeight = -hw->ph;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        dw = hw->pw * scale;
+        dh = hw->ph * scale;
+        StretchDIBits(dc, 0, 0, dw, dh, 0, 0, hw->pw, hw->ph, hw->dib, &bi, DIB_RGB_COLORS, SRCCOPY);
+    }
+    HBRUSH white = (HBRUSH)GetStockObject(WHITE_BRUSH);
+    if (cr.right > dw) {
+        RECT r = {dw, 0, cr.right, cr.bottom};
+        FillRect(dc, &r, white);
+    }
+    if (cr.bottom > dh) {
+        RECT r = {0, dh, dw < cr.right ? dw : cr.right, cr.bottom};
+        FillRect(dc, &r, white);
+    }
+}
+
+int plat_win_create(uint32_t macw, int proc, int go_away, const char *title) {
+    if (plat_headless) return 0;
+    int id = 0;
+    for (int i = 0; i < MAXHOST && !id; i++)
+        if (!hosts[i].hwnd) id = i + 1;
+    if (!id) rt_fatal("too many native windows");
+    HostWin *hw = &hosts[id - 1];
+    memset(hw, 0, sizeof *hw);
+    hw->macw = macw;
+    hw->proc = proc;
+    hw->go_away = go_away;
+    hw->grow = proc == 0 || proc == 8;
+    snprintf(hw->title, sizeof hw->title, "%s", title);
+    DWORD st, ex;
+    host_style(hw, 0, &st, &ex);
+    syncing++;
+    hw->hwnd = CreateWindowExW(ex, CLASS_NAME, L"", st, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, main_hwnd(), NULL,
+                               GetModuleHandleW(NULL), NULL);
+    syncing--;
+    if (!hw->hwnd) rt_fatal("cannot create a window");
+    SetWindowLongPtrW(hw->hwnd, GWLP_USERDATA, id);
+    apply_title(hw);
+    return id;
+}
+
+void plat_win_destroy(int id) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    if (id == main_id) plat_win_set_main(0);
+    syncing++;
+    DestroyWindow(hw->hwnd);
+    syncing--;
+    free(hw->dib);
+    memset(hw, 0, sizeof *hw);
+}
+
+void plat_win_set_title(int id, const char *title) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    snprintf(hw->title, sizeof hw->title, "%s", title);
+    apply_title(hw);
+}
+
+void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    hw->content = content;
+    hw->pixels = pixels;
+    hw->pw = width;
+    hw->ph = height;
+    place(hw);
+    InvalidateRect(hw->hwnd, NULL, FALSE);
+}
+
+void plat_win_show(int id, int show, int activate) {
+    HostWin *hw = host(id);
+    if (!hw) return;
+    syncing++;
+    ShowWindow(hw->hwnd, show ? (activate ? SW_SHOW : SW_SHOWNOACTIVATE) : SW_HIDE);
+    syncing--;
+}
+
+void plat_win_activate(int id) {
+    HostWin *hw = host(id);
+    if (!hw || !IsWindowVisible(hw->hwnd)) return;
+    syncing++;
+    SetWindowPos(hw->hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    if (IsWindowEnabled(hw->hwnd)) SetActiveWindow(hw->hwnd);
+    syncing--;
+}
+
+void plat_win_enable(int id, int enable) {
+    HostWin *hw = host(id);
+    if (hw && !IsWindowEnabled(hw->hwnd) != !enable) EnableWindow(hw->hwnd, enable);
+}
+
+/* ---- menu bar ------------------------------------------------------------------------------- */
+#define MAXPOP 16
+static struct { HMENU h; uint32_t mac; } popups[MAXPOP];
+static int npopups, menu_dirty;
+
+void plat_menu_changed(void) { menu_dirty = 1; }
+
+static void escape_amp(const WCHAR *src, WCHAR *dst, int cap) {
+    int o = 0;
+    for (; *src && o < cap - 2; src++) {
+        if (*src == L'&') dst[o++] = L'&';
+        dst[o++] = *src;
+    }
+    dst[o] = 0;
+}
+
+/* Command ids carry the Mac menu id and item: (id << 8) | item. */
+static void fill_popup(HMENU pm, uint32_t m) {
+    while (GetMenuItemCount(pm) > 0) DeleteMenu(pm, 0, MF_BYPOSITION);
+    int n = menu_count_items(m), id = menu_get_id(m) & 0x7F;
+    for (int i = 1; i <= n && i < 256; i++) {
+        MenuItemState st;
+        menu_item_state(m, i, &st);
+        if (st.separator) {
+            AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
+            continue;
+        }
+        char t[256];
+        WCHAR wt[256], label[600];
+        menu_item_text(m, i, t, sizeof t);
+        mac_to_wide(t, wt, 256);
+        escape_amp(wt, label, 580);
+        if (st.key) {
+            WCHAR k[] = L"\tCtrl+?";
+            k[6] = (WCHAR)(st.key >= 'a' && st.key <= 'z' ? st.key - 32 : st.key);
+            wcscat(label, k);
+        }
+        AppendMenuW(pm, MF_STRING | (st.enabled ? 0 : MF_GRAYED) | (st.checked ? MF_CHECKED : 0), (UINT_PTR)((id << 8) | i), label);
+    }
+}
+
+/* The Apple menu (titled with the Apple character) becomes Help, at the end as on Windows. */
+static void rebuild_menubar(void) {
+    menu_dirty = 0;
+    HostWin *mw = host(main_id);
+    if (!mw) return;
+    HMENU bar = CreateMenu();
+    npopups = 0;
+    int n = menu_bar_count();
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < n && npopups < MAXPOP; i++) {
+            uint32_t m = menu_bar_get(i);
+            char t[256];
+            menu_get_title(m, t, sizeof t);
+            int apple = t[0] == 0x14;
+            if (apple != pass) continue;
+            HMENU pm = CreatePopupMenu();
+            fill_popup(pm, m);
+            popups[npopups].h = pm;
+            popups[npopups++].mac = m;
+            WCHAR wt[256], label[520] = L"&";
+            if (apple) {
+                wcscpy(label, L"&Help");
+            } else {
+                mac_to_wide(t, wt, 256);
+                escape_amp(wt, label + 1, 510);
+            }
+            MenuItemState st;
+            menu_item_state(m, 0, &st);
+            AppendMenuW(bar, MF_POPUP | (st.enabled ? 0 : MF_GRAYED), (UINT_PTR)pm, label);
+        }
+    HMENU old = GetMenu(mw->hwnd);
+    syncing++;
+    SetMenu(mw->hwnd, bar);
+    syncing--;
+    if (old) DestroyMenu(old);
+    place(mw);
+}
+
+void plat_win_set_main(int id) {
+    if (id == main_id || plat_headless) return;
+    int old = main_id;
+    main_id = id;
+    HostWin *ow = host(old), *mw = host(id);
+    if (ow) {
+        HMENU m = GetMenu(ow->hwnd);
+        syncing++;
+        SetMenu(ow->hwnd, NULL);
+        syncing--;
+        if (m) DestroyMenu(m);
+        npopups = 0;
+    }
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].hwnd && i + 1 != id) SetWindowLongPtrW(hosts[i].hwnd, GWLP_HWNDPARENT, (LONG_PTR)(mw ? mw->hwnd : NULL));
+    if (mw) SetWindowLongPtrW(mw->hwnd, GWLP_HWNDPARENT, 0);
+    if (ow) restyle(ow);
+    if (mw) {
+        restyle(mw);
+        rebuild_menubar();
+    }
+}
+
+int plat_popup_menu(uint32_t m, Point where) {
+    if (plat_headless) return -1;
+    HMENU pm = CreatePopupMenu();
+    fill_popup(pm, m);
+    HWND owner = GetActiveWindow();
+    if (!owner) owner = main_hwnd();
+    ReleaseCapture();
+    int cmd = (int)TrackPopupMenu(pm, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_LEFTBUTTON,
+                                  desk.x + where.h * scale, desk.y + where.v * scale, 0, owner, NULL);
+    DestroyMenu(pm);
+    button = GetAsyncKeyState(VK_LBUTTON) < 0;
+    return cmd ? (cmd & 0xFF) : 0;
+}
+
+/* ---- changes the user makes to native windows ---------------------------------------------- */
+static void post_part(HostWin *hw, int part, uint32_t result) {
+    plat_post_mouse_down((Point){hw->content.top, hw->content.left}, hw->macw, part, result);
+}
+
+static void host_moved(HostWin *hw) {
+    POINT o = {0, 0};
+    ClientToScreen(hw->hwnd, &o);
+    int h = floor_div(o.x - desk.x, scale), v = floor_div(o.y - desk.y, scale);
+    if (h == hw->content.left && v == hw->content.top) return;
+    hw->content = rect_offset(hw->content, h - hw->content.left, v - hw->content.top);
+    wm_host_moved(hw->macw, h, v);
+}
+
+/* The game resizes its windows itself (GrowWindow then SizeWindow), so a native resize is handed
+ * over as a click in the grow box. */
+static void host_resized(HostWin *hw) {
+    RECT cr;
+    GetClientRect(hw->hwnd, &cr);
+    int w = cr.right / scale, h = cr.bottom / scale;
+    if (w < 1 || h < 1) return;
+    if (grow_tracking) {
+        grow_w = w;
+        grow_h = h;
+        return;
+    }
+    if (w != hw->pw || h != hw->ph) post_part(hw, inGrow, ((uint32_t)h << 16) | (uint32_t)w);
+}
+
+int plat_win_track_grow(int id, int *width, int *height) {
+    HostWin *hw = host(id);
+    if (!hw) return 0;
+    grow_tracking = 1;
+    grow_w = grow_h = 0;
+    ReleaseCapture();
+    POINT p;
+    GetCursorPos(&p);
+    SendMessageW(hw->hwnd, WM_NCLBUTTONDOWN, HTBOTTOMRIGHT, MAKELPARAM(p.x, p.y));
+    grow_tracking = 0;
+    button = GetAsyncKeyState(VK_LBUTTON) < 0;
+    if (!grow_w) return 0;
+    *width = grow_w;
+    *height = grow_h;
+    return 1;
+}
+
+static void set_mouse(const HostWin *hw, LPARAM lp) {
+    mouse.h = (int16_t)(hw->content.left + floor_div(GET_X_LPARAM(lp), scale));
+    mouse.v = (int16_t)(hw->content.top + floor_div(GET_Y_LPARAM(lp), scale));
+}
+
 static int pending_vk_code = -1;
 
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    HostWin *hw = host_of(h);
     switch (msg) {
     case WM_CLOSE:
-        quit_requested = 1;
-        plat_shutdown();
-        ExitProcess(0);
+        if (hw && hw->go_away) post_part(hw, inGoAway, 0);
+        else if (hw && host_id(hw) == main_id) {
+            quit_requested = 1;
+            plat_shutdown();
+            ExitProcess(0);
+        }
         return 0;
+    case WM_ERASEBKGND:
+        return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        BeginPaint(h, &ps);
+        HDC dc = BeginPaint(h, &ps);
+        if (hw) blit(hw, dc);
         EndPaint(h, &ps);
-        last_present_tick = 0xFFFFFFFF;
-        plat_present();
         return 0;
     }
+    case WM_ACTIVATE:
+        if (hw && !syncing && LOWORD(wp) != WA_INACTIVE) wm_host_activated(hw->macw);
+        break;
+    case WM_MOVE:
+        if (hw && !syncing && !IsIconic(h)) host_moved(hw);
+        return 0;
+    case WM_ENTERSIZEMOVE:
+        if (hw) hw->in_sizemove = 1;
+        break;
+    case WM_EXITSIZEMOVE:
+        if (hw) {
+            hw->in_sizemove = 0;
+            if (hw->size_pending) {
+                hw->size_pending = 0;
+                host_resized(hw);
+            }
+        }
+        break;
+    case WM_SIZE:
+        if (hw && !syncing && wp != SIZE_MINIMIZED) {
+            if (hw->in_sizemove) hw->size_pending = 1;
+            else host_resized(hw);
+        }
+        return 0;
+    case WM_COMMAND:
+        if (HIWORD(wp) == 0 && lp == 0 && LOWORD(wp) >= 0x100) {
+            int id = LOWORD(wp);
+            plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, ((uint32_t)(id >> 8) << 16) | (uint32_t)(id & 0xFF));
+            return 0;
+        }
+        break;
+    case WM_INITMENUPOPUP:
+        for (int i = 0; i < npopups; i++)
+            if (popups[i].h == (HMENU)wp) fill_popup(popups[i].h, popups[i].mac);
+        return 0;
     case WM_MOUSEMOVE:
-        mouse.h = (int16_t)(((short)LOWORD(lp)) / scale);
-        mouse.v = (int16_t)(((short)HIWORD(lp)) / scale);
+        if (hw) set_mouse(hw, lp);
         return 0;
     case WM_LBUTTONDOWN:
-        mouse.h = (int16_t)(((short)LOWORD(lp)) / scale);
-        mouse.v = (int16_t)(((short)HIWORD(lp)) / scale);
+        if (!hw) return 0;
+        set_mouse(hw, lp);
         button = 1;
         SetCapture(h);
-        push_event(evMouseDown, 0, plat_modifiers() & ~modBtnState);
+        push_full(evMouseDown, 0, plat_modifiers() & ~modBtnState, mouse, hw->macw, 0, 0);
         return 0;
     case WM_LBUTTONUP:
-        mouse.h = (int16_t)(((short)LOWORD(lp)) / scale);
-        mouse.v = (int16_t)(((short)HIWORD(lp)) / scale);
+        if (hw) set_mouse(hw, lp);
         button = 0;
         ReleaseCapture();
         push_event(evMouseUp, 0, plat_modifiers());
@@ -173,15 +633,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int sc = special_char(vk);
         if (sc >= 0) {
             push_event(repeat ? evAutoKey : evKeyDown, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)sc, mods);
-            return 0;
-        }
-        if ((mods & modCmdKey) && ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || vk == VK_OEM_PERIOD)) {
+        } else if ((mods & modCmdKey) && ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || vk == VK_OEM_PERIOD)) {
             int ch = vk == VK_OEM_PERIOD ? '.' : (vk >= 'A' && vk <= 'Z' ? vk + 32 : vk);
             push_event(repeat ? evAutoKey : evKeyDown, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)ch, mods);
-            return 0;
+        } else {
+            pending_vk_code = mk;
         }
-        pending_vk_code = mk;
-        if (msg == WM_SYSKEYDOWN && vk == VK_F4) break;
+        if (msg == WM_SYSKEYDOWN) break; /* Alt and F10 open the menu bar, Alt+F4 closes */
         return 0;
     }
     case WM_KEYUP:
@@ -189,24 +647,53 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int mk = mac_keycode((int)wp);
         set_key(mk, 0);
         push_event(evKeyUp, (uint32_t)((mk & 0xFF) << 8), plat_modifiers());
+        if (msg == WM_SYSKEYUP) break;
         return 0;
     }
-    case WM_CHAR:
-    case WM_SYSCHAR: {
-        int ch = (int)wp;
+    case WM_CHAR: {
+        int ch = wide_to_mac((WCHAR)wp);
         uint16_t mods = plat_modifiers();
         if ((mods & modCmdKey) && ch < 0x20 && ch != 0x0D && ch != 0x08 && ch != 0x09 && ch != 0x1B) return 0;
         if (ch == 0x0D && pending_vk_code < 0) pending_vk_code = 0x24;
-        if (ch > 255) ch = '?';
         int repeat = (lp & (1 << 30)) != 0;
         push_event(repeat ? evAutoKey : evKeyDown, (uint32_t)(((pending_vk_code < 0 ? 0 : pending_vk_code) & 0xFF) << 8) | (uint32_t)ch, mods);
         return 0;
     }
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursor(NULL, IDC_ARROW)); return TRUE; }
+        if (LOWORD(lp) == HTCLIENT) {
+            SetCursor(LoadCursor(NULL, IDC_ARROW));
+            return TRUE;
+        }
         break;
     }
-    return DefWindowProcA(h, msg, wp, lp);
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+/* The Mac screen covers the work area, at least 640x480. */
+static void choose_screen_size(void) {
+    if (!plat_headless) {
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        desk.x = wa.left;
+        desk.y = wa.top;
+        if (!screen_fixed) {
+            screen_w = (wa.right - wa.left) / scale;
+            screen_h = (wa.bottom - wa.top) / scale;
+        }
+    }
+    if (screen_w < 640) screen_w = 640;
+    if (screen_h < 480) screen_h = 480;
+    if (screen_w > 4095) screen_w = 4095;
+    if (screen_h > 4095) screen_h = 4095;
+}
+
+/* A GUI program has no console; started from one, its traces and test output still go there. */
+void plat_attach_console(void) {
+    HANDLE e = GetStdHandle(STD_ERROR_HANDLE);
+    if ((e && e != INVALID_HANDLE_VALUE) || !AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    freopen("CONOUT$", "w", stderr);
+    HANDLE o = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!o || o == INVALID_HANDLE_VALUE) freopen("CONOUT$", "w", stdout);
 }
 
 void plat_init(bool headless, int sc) {
@@ -221,59 +708,45 @@ void plat_init(bool headless, int sc) {
         strncat(data_dir, "\\MacRogueData", MAX_PATH - strlen(data_dir) - 1);
     }
     CreateDirectoryA(data_dir, NULL);
-    mouse.h = SCREEN_W / 2;
-    mouse.v = SCREEN_H / 2;
+    if (!headless) SetProcessDPIAware();
+    choose_screen_size();
+    mouse.h = (int16_t)(SCREEN_W / 2);
+    mouse.v = (int16_t)(SCREEN_H / 2);
     if (headless) return;
-    SetProcessDPIAware();
-    WNDCLASSA wc = {0};
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = wndproc;
-    wc.hInstance = GetModuleHandleA(NULL);
-    wc.lpszClassName = "MacRogueWindow";
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = CLASS_NAME;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hIcon = LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));
-    RegisterClassA(&wc);
-    RECT r = {0, 0, SCREEN_W * scale, SCREEN_H * scale};
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    AdjustWindowRect(&r, style, FALSE);
-    hwnd = CreateWindowA("MacRogueWindow", "Mac Rogue", style, CW_USEDEFAULT, CW_USEDEFAULT,
-                         r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
-    dib = (uint32_t *)malloc(SCREEN_W * SCREEN_H * 4);
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = SCREEN_W;
-    bmi.bmiHeader.biHeight = -SCREEN_H;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    ShowWindow(hwnd, SW_SHOW);
+    RegisterClassW(&wc);
 }
 
 void plat_shutdown(void) {
-    if (hwnd) {
-        HWND h = hwnd;
-        hwnd = NULL;
-        DestroyWindow(h);
-    }
-}
-
-void plat_set_title(const char *s) {
-    if (hwnd) SetWindowTextA(hwnd, s);
+    for (int i = 0; i < MAXHOST; i++)
+        if (hosts[i].hwnd) {
+            HWND h = hosts[i].hwnd;
+            hosts[i].hwnd = NULL;
+            if (IsWindow(h)) DestroyWindow(h);
+        }
+    main_id = 0;
 }
 
 void plat_present(void) {
-    if (!hwnd) return;
-    const uint8_t *src = mem + LAYOUT_SCREEN_BASE;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++, src += 4)
-        dib[i] = ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
-    HDC dc = GetDC(hwnd);
-    StretchDIBits(dc, 0, 0, SCREEN_W * scale, SCREEN_H * scale, 0, 0, SCREEN_W, SCREEN_H, dib, &bmi,
-                  DIB_RGB_COLORS, SRCCOPY);
-    ReleaseDC(hwnd, dc);
+    if (plat_headless) return;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->hwnd || !IsWindowVisible(hw->hwnd) || IsIconic(hw->hwnd)) continue;
+        HDC dc = GetDC(hw->hwnd);
+        blit(hw, dc);
+        ReleaseDC(hw->hwnd, dc);
+    }
     last_present_ms = GetTickCount();
 }
 
 void plat_maybe_present(void) {
-    if (!hwnd) return;
-    if (GetTickCount() - last_present_ms >= 15) plat_present();
+    if (!plat_headless && GetTickCount() - last_present_ms >= 15) plat_present();
 }
 
 void plat_pump(int wait_ms) {
@@ -285,13 +758,14 @@ void plat_pump(int wait_ms) {
         }
         return;
     }
+    if (menu_dirty) rebuild_menubar();
     plat_maybe_present();
     if (wait_ms > 0 && qhead == qtail) MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)wait_ms, QS_ALLINPUT);
     MSG m;
-    while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
+    while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
         if (m.message == WM_QUIT) ExitProcess(0);
         TranslateMessage(&m);
-        DispatchMessageA(&m);
+        DispatchMessageW(&m);
     }
     script_tick();
 }
@@ -305,11 +779,12 @@ int plat_file_dialog(int save, const char *prompt, const char *defname, char *ou
         snprintf(out, outlen, "%s\\%s", data_dir, defname && *defname ? defname : "Rogue.save");
         return 1;
     }
-    OPENFILENAMEA ofn = {0};
+    OPENFILENAMEA ofn;
+    memset(&ofn, 0, sizeof ofn);
     char buf[MAX_PATH];
     snprintf(buf, sizeof buf, "%s", defname ? defname : "");
     ofn.lStructSize = sizeof ofn;
-    ofn.hwndOwner = hwnd;
+    ofn.hwndOwner = GetActiveWindow() ? GetActiveWindow() : main_hwnd();
     ofn.lpstrFilter = "All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = sizeof buf;
@@ -317,12 +792,13 @@ int plat_file_dialog(int save, const char *prompt, const char *defname, char *ou
     ofn.lpstrTitle = prompt && *prompt ? prompt : NULL;
     ofn.Flags = OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     BOOL ok = save ? GetSaveFileNameA(&ofn) : GetOpenFileNameA(&ofn);
+    button = GetAsyncKeyState(VK_LBUTTON) < 0;
     if (!ok) return 0;
     snprintf(out, outlen, "%s", buf);
     return 1;
 }
 
-/* ---- headless input script ----------------------------------------------------------- */
+/* ---- input scripts -------------------------------------------------------------------------- */
 static char **script_lines;
 static int script_n, script_pos;
 static double script_wait_until;
@@ -344,7 +820,45 @@ void script_load(const char *path) {
     fclose(f);
 }
 
-void plat_screenshot(const char *path);
+static uint32_t script_window(const char *title) {
+    uint32_t w = wm_find_by_title(title);
+    if (!w) rt_fatal("script: no window titled '%s'", title);
+    return w;
+}
+
+/* One line per native window, for tests: fields separated by '|'. */
+static void dump_windows(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int i = 0; i < MAXHOST; i++) {
+        HostWin *hw = &hosts[i];
+        if (!hw->hwnd) continue;
+        WCHAR wt[256];
+        char title[512], owner[512] = "", menu[1024] = "";
+        GetWindowTextW(hw->hwnd, wt, 256);
+        wide_to_utf8(wt, title, sizeof title);
+        HWND o = GetWindow(hw->hwnd, GW_OWNER);
+        if (o) {
+            GetWindowTextW(o, wt, 256);
+            wide_to_utf8(wt, owner, sizeof owner);
+        }
+        HMENU m = GetMenu(hw->hwnd);
+        for (int k = 0; m && k < GetMenuItemCount(m); k++) {
+            char item[256];
+            GetMenuStringW(m, (UINT)k, wt, 256, MF_BYPOSITION);
+            wide_to_utf8(wt, item, sizeof item);
+            if (k) strncat(menu, ",", sizeof menu - strlen(menu) - 1);
+            strncat(menu, item, sizeof menu - strlen(menu) - 1);
+        }
+        DWORD st = (DWORD)GetWindowLongW(hw->hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongW(hw->hwnd, GWL_EXSTYLE);
+        RECT cr;
+        GetClientRect(hw->hwnd, &cr);
+        fprintf(f, "title=%s|visible=%d|enabled=%d|owner=%s|menu=%s|caption=%d|sizable=%d|toolwindow=%d|client=%ldx%ld\n",
+                title, IsWindowVisible(hw->hwnd) ? 1 : 0, IsWindowEnabled(hw->hwnd) ? 1 : 0, owner, menu,
+                (st & WS_CAPTION) == WS_CAPTION, (st & WS_THICKFRAME) != 0, (ex & WS_EX_TOOLWINDOW) != 0, cr.right, cr.bottom);
+    }
+    fclose(f);
+}
 
 void script_tick(void) {
     while (script_pos < script_n && now_ms() >= script_wait_until) {
@@ -364,6 +878,24 @@ void script_tick(void) {
             push_event(evKeyDown, (0x35 << 8) | 0x1B, modBtnState);
         } else if (sscanf(l, "cmd %255s", arg) == 1) {
             push_event(evKeyDown, (uint8_t)arg[0], modBtnState | modCmdKey);
+        } else if (sscanf(l, "menu %d %d", &x, &y) == 2) {
+            plat_post_mouse_down((Point){0, 0}, 0, inMenuBar, ((uint32_t)x << 16) | (uint16_t)y);
+        } else if (!strncmp(l, "close ", 6)) {
+            uint32_t w = script_window(l + 6);
+            Rect c = wm_content_global(w);
+            plat_post_mouse_down((Point){c.top, c.left}, w, inGoAway, 0);
+        } else if (!strncmp(l, "resize ", 7)) {
+            char title[256];
+            snprintf(title, sizeof title, "%s", l + 7);
+            char *hs = strrchr(title, ' ');
+            if (!hs) rt_fatal("bad script line: %s", l);
+            *hs = 0;
+            char *ws = strrchr(title, ' ');
+            if (!ws) rt_fatal("bad script line: %s", l);
+            *ws = 0;
+            uint32_t w = script_window(title);
+            Rect c = wm_content_global(w);
+            plat_post_mouse_down((Point){c.top, c.left}, w, inGrow, ((uint32_t)atoi(hs + 1) << 16) | (uint16_t)atoi(ws + 1));
         } else if (sscanf(l, "click %d %d", &x, &y) == 2) {
             mouse.h = (int16_t)x;
             mouse.v = (int16_t)y;
@@ -384,6 +916,8 @@ void script_tick(void) {
             push_event(evMouseUp, 0, modBtnState);
         } else if (sscanf(l, "screenshot %255s", arg) == 1) {
             plat_screenshot(arg);
+        } else if (sscanf(l, "dumpwindows %255s", arg) == 1) {
+            dump_windows(arg);
         } else if (!strcmp(l, "quit")) {
             rt_log("script: quit");
             plat_shutdown();
@@ -398,6 +932,7 @@ void script_tick(void) {
     }
 }
 
+/* The Mac screen as a Mac would show it: windows in their stacking order over the desktop. */
 void plat_screenshot(const char *path) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
@@ -413,9 +948,9 @@ void plat_screenshot(const char *path) {
     hdr[28] = 24;
     fwrite(hdr, 1, 54, f);
     for (int yy = h - 1; yy >= 0; yy--) {
-        const uint8_t *src = mem + LAYOUT_SCREEN_BASE + yy * w * 4;
-        for (int xx = 0; xx < w; xx++, src += 4) {
-            uint8_t px[3] = {src[3], src[2], src[1]};
+        for (int xx = 0; xx < w; xx++) {
+            uint32_t c = wm_screen_pixel(xx, yy);
+            uint8_t px[3] = {(uint8_t)c, (uint8_t)(c >> 8), (uint8_t)(c >> 16)};
             fwrite(px, 1, 3, f);
         }
         static const uint8_t z[4] = {0};

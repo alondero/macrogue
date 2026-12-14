@@ -9,7 +9,13 @@ application became a C function.
 
     macrogue.exe [--scale N] [--data-dir DIR]
 
-- `--scale N` sets the window size multiplier (default 2, giving 1280x960 for the Mac's 640x480 screen).
+- Each of the game's windows is a Windows window. The map carries the menu bar (File, Commands,
+  Objects, and Help for the About box), opened with the mouse or Alt as usual; Status, Messages and
+  Moves float above it and minimise with it. Dialogs block the other windows until answered.
+- The map's resize border and maximise button grow it across the desktop, showing more of the
+  dungeon, up to the game's own limit of 2576x752 Mac pixels. Closing it asks before quitting.
+- `--scale N` sets how many screen pixels draw each Mac pixel (default 2). The Mac desktop is the
+  Windows work area divided by this, at least 640x480.
 - Saved games and preferences go in `MacRogueData` next to the executable, or in `--data-dir`.
 - The Command key is **Ctrl** (menus show `Ctrl+N`, and so on). Moving uses the usual Rogue keys
   (`h j k l y u b n`) or the Moves palette.
@@ -58,8 +64,11 @@ The build:
   plus a short windowed run and a check that every Toolbox trap the game can reach is implemented.
 
 Developer options: `--headless` (no window; virtual time runs as fast as possible),
+`--screen WxH` (a fixed Mac desktop size, for repeatable runs),
 `--script FILE` (commands: `wait TICKS`, `type TEXT`, `key return|escape`, `cmd X`, `click X Y`,
-`mousedown X Y`, `mousemove X Y`, `mouseup`, `screenshot FILE.bmp`, `quit`),
+`mousedown X Y`, `mousemove X Y`, `mouseup`, `menu MENUID ITEM`, `close TITLE`,
+`resize TITLE W H`, `dumpwindows FILE`, `screenshot FILE.bmp`, `quit`; `menu`, `close` and `resize`
+act as the native menu bar, close box and resize border do),
 `--trace-traps` / `--trace-all` (log Toolbox calls to stderr) and `--list-traps`.
 `tools/bmp2png.py` converts screenshots to PNG. `recomp/survey.py build/MacRogue.rsrc` lists the
 traps the code uses.

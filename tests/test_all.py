@@ -29,9 +29,9 @@ def read_rsrc():
 TEST_DATA = os.path.join(ROOT, "build", "test_data")
 
 
-def run_game(script, timeout=60, headless=True, data_dir=TEST_DATA):
+def run_game(script, timeout=60, headless=True, data_dir=TEST_DATA, extra_args=()):
     args = [EXE, "--headless"] if headless else [EXE]
-    args += ["--script", script, "--data-dir", data_dir]
+    args += ["--script", script, "--data-dir", data_dir, *extra_args]
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=ROOT)
 
 
@@ -54,6 +54,15 @@ def pixel_counts(path, left, top, right, bottom):
             c = (r << 16) | (g << 8) | b
             counts[c] = counts.get(c, 0) + 1
     return counts
+
+
+NEW_GAME = ["wait 1200", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 600"]
+
+
+def read_window_dump(path):
+    """The native windows listed by the script command dumpwindows, as dicts of their fields."""
+    with open(path, encoding="utf-8") as f:
+        return [dict(field.split("=", 1) for field in line.rstrip("\n").split("|")) for line in f if line.strip()]
 
 
 def run_script(name, lines, **kw):
@@ -164,12 +173,56 @@ class GameTest(unittest.TestCase):
         shot = os.path.join(ROOT, "build", "about_test.bmp")
         if os.path.exists(shot):
             os.remove(shot)
-        r = run_script("about_script.txt", [
-            "wait 1200", "mousedown 25 10", "wait 5", "mousemove 40 28", "wait 5", "mouseup", "wait 120",
-            "screenshot build/about_test.bmp", "quit"])
+        r = run_script("about_script.txt", ["wait 1200", "menu 1 1", "wait 120", "screenshot build/about_test.bmp", "quit"])
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         black_panel = pixel_counts(shot, 30, 200, 340, 300).get(0x000000, 0)
         self.assertGreater(black_panel, 15000, "About box text panel not drawn")
+
+    def test_closing_the_map_window_asks_before_quitting(self):
+        shot = os.path.join(ROOT, "build", "close_test.bmp")
+        if os.path.exists(shot):
+            os.remove(shot)
+        r = run_script("close_script.txt", NEW_GAME + ["close Mac Rogue", "wait 120", "screenshot build/close_test.bmp",
+                                                       "quit"])
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        dialog_panel = pixel_counts(shot, 40, 85, 290, 165).get(0xFFFFFF, 0)
+        self.assertGreater(dialog_panel, 15000, "'Do you really want to quit?' dialog missing")
+
+    def test_map_window_can_grow_across_a_large_desktop(self):
+        shot = os.path.join(ROOT, "build", "big_map.bmp")
+        if os.path.exists(shot):
+            os.remove(shot)
+        r = run_script("big_map_script.txt", NEW_GAME + ["resize Mac Rogue 1180 640", "wait 120",
+                                                         "screenshot build/big_map.bmp", "quit"],
+                       extra_args=("--screen", "1200x700"))
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        w, h, _ = read_bmp(shot)
+        self.assertEqual((w, h), (1200, 700))
+        far_side = pixel_counts(shot, 700, 100, 1150, 600)
+        self.assertLess(far_side.get(0x808080, 0), 1000, "map does not reach past the old 640x480 screen")
+        self.assertGreater(len(far_side), 3)
+
+    def test_map_window_spans_a_4k_desktop(self):
+        """A 3840x2160 desktop at the default 2x scale: the map grows to its full width and the
+        dungeon's full height (the game allows at most 752 rows of pixels)."""
+        shot = os.path.join(ROOT, "build", "wide_map.bmp")
+        if os.path.exists(shot):
+            os.remove(shot)
+        r = run_script("wide_map_script.txt", NEW_GAME + ["resize Mac Rogue 1900 1000", "wait 120",
+                                                          "screenshot build/wide_map.bmp", "quit"],
+                       extra_args=("--screen", "1920x1040"))
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        far_corner = pixel_counts(shot, 1500, 600, 1880, 780)
+        self.assertLess(far_corner.get(0x808080, 0), 1000, "map did not grow across the desktop")
+        self.assertLess(far_corner.get(0xFFFFFF, 0), 10000, "map grew but the game did not draw it")
+        self.assertNotIn("Memory", r.stderr)
+
+    def test_game_opens_no_console_window(self):
+        with open(EXE, "rb") as f:
+            pe = f.read(4096)
+        header = struct.unpack_from("<I", pe, 0x3C)[0]
+        subsystem = struct.unpack_from("<H", pe, header + 0x5C)[0]
+        self.assertEqual(subsystem, 2, "macrogue.exe is a console program (subsystem 3), not a Windows one (2)")
 
     def test_every_reachable_trap_is_implemented(self):
         from analyze import Analysis
@@ -187,8 +240,7 @@ class GameTest(unittest.TestCase):
     def test_saved_game_loads_in_a_new_session(self):
         data = os.path.join(ROOT, "build", "save_test_data")
         shutil.rmtree(data, ignore_errors=True)
-        new_game = ["wait 1200", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 600"]
-        r = run_script("save_script.txt", new_game + [
+        r = run_script("save_script.txt", NEW_GAME + [
             "type kkkhhh", "wait 120", "cmd s", "wait 300", "screenshot build/saved.bmp", "quit"], data_dir=data)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         self.assertTrue(os.path.exists(os.path.join(data, "rogue.save")))
@@ -209,6 +261,20 @@ class GameTest(unittest.TestCase):
                        headless=False, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         self.assertTrue(os.path.exists(shot))
+
+    def test_windowed_game_uses_native_windows_and_menu_bar(self):
+        dump = os.path.join(ROOT, "build", "windows.txt")
+        if os.path.exists(dump):
+            os.remove(dump)
+        r = run_script("native_script.txt", NEW_GAME + ["dumpwindows build/windows.txt", "quit"], headless=False,
+                       timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        shown = {w["title"]: w for w in read_window_dump(dump) if w["visible"] == "1"}
+        game = shown["Mac Rogue"]
+        self.assertEqual(game["menu"].replace("&", ""), "File,Commands,Objects,Help")
+        self.assertEqual((game["owner"], game["caption"], game["sizable"]), ("", "1", "1"))
+        for panel in ("Status", "Message Window", "Moves"):
+            self.assertEqual((shown[panel]["owner"], shown[panel]["menu"]), ("Mac Rogue", ""), panel)
 
 
 if __name__ == "__main__":
