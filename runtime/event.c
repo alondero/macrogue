@@ -62,6 +62,13 @@ int ev_get(uint16_t mask, uint32_t ev, int remove) {
         write_event(ev, e.what, e.message, e.where, e.modifiers);
         return 1;
     }
+    if (mask & (1 << evAutoKey)) {
+        HostEvent e;
+        if (plat_auto_key(&e, remove)) {
+            write_event(ev, e.what, e.message, e.where, e.modifiers);
+            return 1;
+        }
+    }
     if ((mask & (1 << evUpdate)) && wm_next_update(&w)) {
         write_event(ev, evUpdate, w, plat_mouse(), plat_modifiers());
         return 1;

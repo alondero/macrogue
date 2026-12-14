@@ -24,6 +24,8 @@ static char data_dir[MAX_PATH];
 #define QSIZE 256
 static HostEvent queue[QSIZE];
 static int qhead, qtail;
+static HostEvent pending_autokey;
+static int autokey_pending;
 
 static double now_ms(void) {
     LARGE_INTEGER t;
@@ -56,6 +58,25 @@ static void push_full(int what, uint32_t msg, uint16_t mods, Point where, uint32
 
 static void push_event(int what, uint32_t msg, uint16_t mods) { push_full(what, msg, mods, mouse, 0, 0, 0); }
 
+static void post_key(int repeat, uint32_t msg, uint16_t mods) {
+    if (!repeat) {
+        autokey_pending = 0;
+        push_event(evKeyDown, msg, mods);
+        return;
+    }
+    memset(&pending_autokey, 0, sizeof pending_autokey);
+    pending_autokey.what = evAutoKey;
+    pending_autokey.message = msg;
+    pending_autokey.where = mouse;
+    pending_autokey.modifiers = mods;
+    autokey_pending = 1;
+}
+
+static void post_key_up(uint32_t msg, uint16_t mods) {
+    if (autokey_pending && ((pending_autokey.message ^ msg) & 0xFF00) == 0) autokey_pending = 0;
+    push_event(evKeyUp, msg, mods);
+}
+
 void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result) {
     push_full(evMouseDown, 0, plat_modifiers() & ~modBtnState, where, win, part, result);
 }
@@ -67,7 +88,17 @@ int plat_next_event(HostEvent *ev, int remove) {
     return 1;
 }
 
-void plat_flush_events(void) { qhead = qtail; }
+int plat_auto_key(HostEvent *ev, int remove) {
+    if (!autokey_pending) return 0;
+    *ev = pending_autokey;
+    if (remove) autokey_pending = 0;
+    return 1;
+}
+
+void plat_flush_events(void) {
+    qhead = qtail;
+    autokey_pending = 0;
+}
 Point plat_mouse(void) { return mouse; }
 int plat_button(void) { return button; }
 void plat_keymap(uint8_t out[16]) { memcpy(out, keymap, 16); }
@@ -639,10 +670,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         uint16_t mods = plat_modifiers();
         int sc = special_char(vk);
         if (sc >= 0) {
-            push_event(repeat ? evAutoKey : evKeyDown, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)sc, mods);
+            post_key(repeat, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)sc, mods);
         } else if ((mods & modCmdKey) && ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || vk == VK_OEM_PERIOD)) {
             int ch = vk == VK_OEM_PERIOD ? '.' : (vk >= 'A' && vk <= 'Z' ? vk + 32 : vk);
-            push_event(repeat ? evAutoKey : evKeyDown, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)ch, mods);
+            post_key(repeat, (uint32_t)((mk & 0xFF) << 8) | (uint32_t)ch, mods);
         } else {
             pending_vk_code = mk;
         }
@@ -653,7 +684,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYUP: {
         int mk = mac_keycode((int)wp);
         set_key(mk, 0);
-        push_event(evKeyUp, (uint32_t)((mk & 0xFF) << 8), plat_modifiers());
+        post_key_up((uint32_t)((mk & 0xFF) << 8), plat_modifiers());
         if (msg == WM_SYSKEYUP) break;
         return 0;
     }
@@ -663,7 +694,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if ((mods & modCmdKey) && ch < 0x20 && ch != 0x0D && ch != 0x08 && ch != 0x09 && ch != 0x1B) return 0;
         if (ch == 0x0D && pending_vk_code < 0) pending_vk_code = 0x24;
         int repeat = (lp & (1 << 30)) != 0;
-        push_event(repeat ? evAutoKey : evKeyDown, (uint32_t)(((pending_vk_code < 0 ? 0 : pending_vk_code) & 0xFF) << 8) | (uint32_t)ch, mods);
+        post_key(repeat, (uint32_t)(((pending_vk_code < 0 ? 0 : pending_vk_code) & 0xFF) << 8) | (uint32_t)ch, mods);
         return 0;
     }
     case WM_SETCURSOR:
