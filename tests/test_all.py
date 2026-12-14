@@ -177,6 +177,17 @@ class GameTest(unittest.TestCase):
         message_text = pixel_counts(shot, 2, 342, 386, 380).get(0x0000D4, 0)
         self.assertGreater(message_text, 100, "'unknown command' missing from the message window")
 
+    def test_new_game_can_start_without_waiting_for_the_intro(self):
+        shot = os.path.join(ROOT, "build", "intro_skip.bmp")
+        if os.path.exists(shot):
+            os.remove(shot)
+        r = run_script("intro_skip_script.txt", [
+            "wait 1", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 600",
+            "screenshot build/intro_skip.bmp", "quit"])
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        status_labels = pixel_counts(shot, 420, 160, 470, 300).get(0xDD0806, 0)
+        self.assertGreater(status_labels, 200, "new game did not start one tick after startup")
+
     def test_about_box_opens_from_apple_menu(self):
         shot = os.path.join(ROOT, "build", "about_test.bmp")
         if os.path.exists(shot):

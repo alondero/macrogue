@@ -22,7 +22,8 @@ application became a C function.
 - Saved games and preferences go in `MacRogueData` next to the executable, or in `--data-dir`.
 - The Command key is **Ctrl** (menus show `Ctrl+N`, and so on). Moving uses the usual Rogue keys
   (`h j k l y u b n`) or the Moves palette.
-- The intro music plays for about 13 seconds before the title screen accepts input, just as on a Mac.
+- The title menu accepts input as soon as startup finishes; unlike the original Macintosh program,
+  startup does not wait for the intro music.
 
 ## Bring your own game files
 

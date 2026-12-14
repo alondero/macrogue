@@ -9,6 +9,10 @@ import layout
 import rsrc
 from m68k import s16
 
+SKIP_INTRO_SOUND_WAIT = 0x285CC
+INTRO_SOUND_WAIT_JSR = bytes.fromhex("4eb900f007b2")
+BEHAVIOR_PATCHES = {SKIP_INTRO_SOUND_WAIT: (INTRO_SOUND_WAIT_JSR, b"\x4e\x71" * 3)}
+
 
 class Segment:
     def __init__(self, num, base, data):
@@ -40,6 +44,19 @@ class Program:
                 self._apply_crel(data, crel[num].data)
             self.segments[num] = Segment(num, base, data)
             base = (base + len(data) + 0xFF) & ~0xFF
+        patched = set()
+        for seg in self.segments.values():
+            for addr, (original, replacement) in BEHAVIOR_PATCHES.items():
+                if seg.base <= addr < seg.end:
+                    off = addr - seg.base
+                    if len(original) != len(replacement) or off + len(original) > len(seg.data):
+                        raise ValueError(f"bad behavior patch at {addr:06X}")
+                    if bytes(seg.data[off:off + len(original)]) != original:
+                        raise ValueError(f"behavior patch target mismatch at {addr:06X}")
+                    seg.data[off:off + len(replacement)] = replacement
+                    patched.add(addr)
+        if patched != set(BEHAVIOR_PATCHES):
+            raise ValueError("behavior patch target outside the code segments")
         if base > layout.SYS_BASE:
             raise ValueError("code does not fit below SYS_BASE")
 
