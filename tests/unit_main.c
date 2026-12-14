@@ -1,4 +1,5 @@
 /* Unit tests for the Toolbox runtime, linked against the full runtime and generated code. */
+#include <windows.h>
 #include "wm.h"
 
 static int failures, checks;
@@ -265,6 +266,68 @@ static void test_click_belongs_to_the_window_it_landed_in(void) {
     dispose_window(back);
 }
 
+/* Real native windows for the tests below; the Mac screen stays 640x480. */
+static void use_native_windows(int on) {
+    screen_fixed = true;
+    plat_init(!on, 1);
+}
+
+static HWND native_window(const char *title) {
+    WCHAR w[256];
+    MultiByteToWideChar(CP_ACP, 0, title, -1, w, 256);
+    return FindWindowW(L"MacRogueWindow", w);
+}
+
+static int close_box_enabled(HWND h) {
+    if (!(GetWindowLongW(h, GWL_STYLE) & WS_SYSMENU)) return 0;
+    UINT st = GetMenuState(GetSystemMenu(h, FALSE), SC_CLOSE, MF_BYCOMMAND);
+    return st != (UINT)-1 && !(st & (MF_GRAYED | MF_DISABLED));
+}
+
+/* The menu bar goes to a window the user can close, ahead of an older panel without a close box. */
+static void test_menu_bar_prefers_a_closable_window(void) {
+    use_native_windows(1);
+    uint32_t panel = new_cwindow(mkrect(60, 40, 200, 240), "Panel", 4, 0);
+    uint32_t doc = new_cwindow(mkrect(100, 300, 300, 600), "Document", 4, 1);
+    CHECK(wm_main_window() == doc);
+    dispose_window(doc);
+    dispose_window(panel);
+    use_native_windows(0);
+}
+
+/* A main window without a Mac close box shows no working close button, and a close request from
+ * Windows (Alt+F4) is ignored: neither the process nor the game hears of it. */
+static void test_main_window_without_close_box_ignores_close(void) {
+    use_native_windows(1);
+    uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Panel", 4, 0);
+    HWND h = native_window("Panel");
+    CHECK(h != NULL);
+    CHECK(wm_main_window() == w);
+    CHECK(!close_box_enabled(h));
+    SendMessageW(h, WM_CLOSE, 0, 0);
+    uint32_t ev = sys_alloc(16);
+    CHECK(!get_next_event(ev));
+    CHECK(IsWindow(h));
+    dispose_window(w);
+    use_native_windows(0);
+}
+
+/* A main window with a Mac close box keeps a working close button, which asks the game. */
+static void test_main_window_close_asks_the_game(void) {
+    use_native_windows(1);
+    uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Closable", 4, 1);
+    HWND h = native_window("Closable");
+    CHECK(h != NULL);
+    CHECK(wm_main_window() == w);
+    CHECK(close_box_enabled(h));
+    SendMessageW(h, WM_CLOSE, 0, 0);
+    uint32_t ev = sys_alloc(16), hit;
+    CHECK(get_next_event(ev) && RD16(ev) == evMouseDown);
+    CHECK(find_window(rd_pt(ev + 10), &hit) == inGoAway && hit == w);
+    dispose_window(w);
+    use_native_windows(0);
+}
+
 typedef void (*TestFn)(void);
 static const struct { const char *name; TestFn fn; } tests[] = {
     {"hr_copy_of_empty_region", test_hr_copy_of_empty_region},
@@ -280,6 +343,9 @@ static const struct { const char *name; TestFn fn; } tests[] = {
     {"native_resize_reaches_grow_window", test_native_resize_reaches_grow_window},
     {"native_menu_reaches_menu_select", test_native_menu_reaches_menu_select},
     {"click_belongs_to_the_window_it_landed_in", test_click_belongs_to_the_window_it_landed_in},
+    {"menu_bar_prefers_a_closable_window", test_menu_bar_prefers_a_closable_window},
+    {"main_window_close_asks_the_game", test_main_window_close_asks_the_game},
+    {"main_window_without_close_box_ignores_close", test_main_window_without_close_box_ignores_close},
 };
 
 int main(int argc, char **argv) {

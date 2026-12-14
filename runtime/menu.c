@@ -408,21 +408,36 @@ uint32_t menu_load(int16_t id) {
 int menu_count_items(uint32_t m) { return count_items(m); }
 void menu_item_text(uint32_t m, int item, char *out, int max) { item_text(m, item, out, max); }
 
-/* A native popup menu; headless runs pick the item under the mouse when it is released, as if
- * the menu were laid out with the current item at top. */
-int menu_popup_select(uint32_t m, int left, int top, int cur) {
-    int item = plat_popup_menu(m, (Point){(int16_t)top, (int16_t)left});
+/* A pop-up menu drops down from its control as a Windows list does, never covering it. Releasing
+ * the press on an item picks it; releasing anywhere else leaves the list open for a click, which
+ * picks the item under it, or nothing if it lands elsewhere or Escape is pressed. Headless runs
+ * lay the list out below the control with ITEM_H rows. */
+int menu_popup_select(uint32_t m, Rect control, int cur) {
+    int item = plat_popup_menu(m, control, cur);
     if (item >= 0) return item;
     calc_size(m);
     int n = count_items(m);
-    int w = (int16_t)RD16(mp(m) + 2);
-    if (cur < 1) cur = 1;
-    int y = top - (cur - 1) * ITEM_H - 1;
-    if (y < MBAR_H) y = MBAR_H;
-    if (y + n * ITEM_H + 3 > SCREEN_H) y = SCREEN_H - n * ITEM_H - 3;
+    int w = (int16_t)RD16(mp(m) + 2) + 2;
+    if (w < control.right - control.left) w = control.right - control.left;
+    int top = control.bottom + 1;
+    if (top + n * ITEM_H + 1 > SCREEN_H) top = control.top - 1 - n * ITEM_H;
+    Rect list = mkrect(top, control.left, top + n * ITEM_H, control.left + w);
     while (plat_button()) wm_track_pump();
     Point p = plat_mouse();
-    if (!pt_in_rect(p, mkrect(y + 1, left, y + 1 + n * ITEM_H, left + w + 2))) return 0;
-    item = (p.v - y - 1) / ITEM_H + 1;
+    if (!pt_in_rect(p, list)) {
+        HostEvent e;
+        for (;;) {
+            if (plat_next_event(&e, 1)) {
+                if (e.what == evMouseDown) break;
+                if (e.what == evKeyDown && (e.message & 0xFF) == 0x1B) return 0;
+                continue;
+            }
+            wm_track_pump();
+        }
+        while (plat_button()) wm_track_pump();
+        p = plat_mouse();
+        if (!pt_in_rect(p, list)) return 0;
+    }
+    item = (p.v - top) / ITEM_H + 1;
     return item <= n && item_enabled(m, item) && !is_separator(m, item) ? item : 0;
 }

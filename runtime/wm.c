@@ -173,10 +173,11 @@ static void host_frame(WinInfo *wi) {
 }
 
 /* The main window carries the menu bar: the map (a zoomable window) once there is one, before
- * that the oldest visible window that is not a dialog. */
+ * that the oldest visible window with a close box, and only failing those a panel. */
 static int main_score(uint32_t w) {
     if (!info(w) || !RD8(w + W_VISIBLE) || dialog_is(w)) return 0;
-    return wm_proc_id(w) == 8 ? 2 : 1;
+    if (wm_proc_id(w) == 8) return 3;
+    return RD8(w + W_GOAWAY) ? 2 : 1;
 }
 
 static uint32_t choose_main(void) {
@@ -193,6 +194,8 @@ static uint32_t choose_main(void) {
     if (cur && cur >= best_score) return main_win;
     return best ? best->w : 0;
 }
+
+uint32_t wm_main_window(void) { return main_win; }
 
 static void host_sync(void) {
     if (plat_headless) return;

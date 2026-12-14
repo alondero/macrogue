@@ -230,7 +230,6 @@ int plat_button(void);
 uint16_t plat_modifiers(void);
 void plat_keymap(uint8_t out[16]);
 void plat_beep(void);
-int plat_quit_requested(void);
 const char *plat_data_dir(void);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
 void plat_sleep_ms(int ms);
@@ -255,7 +254,7 @@ void plat_win_set_main(int id);
 int plat_win_track_grow(int id, int *width, int *height);
 void plat_menu_changed(void);
 /* native popup menu at global top-left where; returns the item, 0 for none, -1 when headless */
-int plat_popup_menu(uint32_t menu, Point where);
+int plat_popup_menu(uint32_t menu, Rect control, int cur);
 
 /* Window Manager callbacks for native window changes made by the user */
 void wm_host_moved(uint32_t w, int h, int v);

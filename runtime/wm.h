@@ -24,6 +24,7 @@ enum { inDesk = 0, inMenuBar = 1, inSysWindow = 2, inContent = 3, inDrag = 4, in
        inGoAway = 6, inZoomIn = 7, inZoomOut = 8 };
 
 uint32_t wm_front(void);
+uint32_t wm_main_window(void); /* the window carrying the menu bar */
 /* A port's portBits.bounds origin already includes the window's screen position. */
 static inline Point wm_to_local(uint32_t port, Point g) {
     Point o = port_origin(port);
@@ -69,7 +70,7 @@ void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, i
 
 /* popup menus (menu.c) */
 uint32_t menu_load(int16_t id);
-int menu_popup_select(uint32_t m, int left, int top, int cur);
+int menu_popup_select(uint32_t m, Rect control, int cur);
 
 /* controls used by dialogs (control.c) */
 int ctl_track(uint32_t c, Point pt);

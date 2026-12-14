@@ -19,7 +19,6 @@ static DWORD last_present_ms;
 static Point mouse;
 static int button;
 static uint8_t keymap[16];
-static int quit_requested;
 static char data_dir[MAX_PATH];
 
 #define QSIZE 256
@@ -72,7 +71,6 @@ void plat_flush_events(void) { qhead = qtail; }
 Point plat_mouse(void) { return mouse; }
 int plat_button(void) { return button; }
 void plat_keymap(uint8_t out[16]) { memcpy(out, keymap, 16); }
-int plat_quit_requested(void) { return quit_requested; }
 const char *plat_data_dir(void) { return data_dir; }
 
 void plat_set_data_dir(const char *dir) {
@@ -195,7 +193,8 @@ static HWND main_hwnd(void) {
     return m ? m->hwnd : NULL;
 }
 
-/* Native frames for the Mac window kinds: the main window is an application window; untitled
+/* Native frames for the Mac window kinds: the main window is an application window, whose close
+ * button works only if the Mac window has a close box (see sync_close_box); untitled
  * boxes (procID 2, 3) are plain borders; dialog boxes (1, 5) are captioned popups; document
  * windows are tool windows (small captions, no taskbar buttons), resizable if they have a grow box. */
 static void host_style(const HostWin *hw, int is_main, DWORD *style, DWORD *ex) {
@@ -258,6 +257,12 @@ static void place(HostWin *hw) {
     syncing--;
 }
 
+/* The close button, Alt+F4 and the window menu's Close follow the Mac close box. */
+static void sync_close_box(HostWin *hw) {
+    HMENU sys = GetSystemMenu(hw->hwnd, FALSE);
+    if (sys) EnableMenuItem(sys, SC_CLOSE, MF_BYCOMMAND | (hw->go_away ? MF_ENABLED : MF_GRAYED));
+}
+
 static void restyle(HostWin *hw) {
     DWORD st, ex;
     host_style(hw, host_id(hw) == main_id, &st, &ex);
@@ -267,6 +272,7 @@ static void restyle(HostWin *hw) {
     SetWindowLongW(hw->hwnd, GWL_EXSTYLE, (LONG)ex);
     SetWindowPos(hw->hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     syncing--;
+    sync_close_box(hw);
     place(hw);
 }
 
@@ -485,15 +491,21 @@ void plat_win_set_main(int id) {
     }
 }
 
-int plat_popup_menu(uint32_t m, Point where) {
+/* A drop-down list below the control (above it near the bottom of the desktop), never covering
+ * it, with the current item ticked. Released where it was pressed, it stays open for a click. */
+int plat_popup_menu(uint32_t m, Rect control, int cur) {
     if (plat_headless) return -1;
     HMENU pm = CreatePopupMenu();
     fill_popup(pm, m);
+    if (cur > 0) CheckMenuItem(pm, (UINT)(cur - 1), MF_BYPOSITION | MF_CHECKED);
     HWND owner = GetActiveWindow();
     if (!owner) owner = main_hwnd();
     ReleaseCapture();
-    int cmd = (int)TrackPopupMenu(pm, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_LEFTBUTTON,
-                                  desk.x + where.h * scale, desk.y + where.v * scale, 0, owner, NULL);
+    TPMPARAMS tp = {sizeof tp, {desk.x + control.left * scale, desk.y + control.top * scale,
+                                desk.x + control.right * scale, desk.y + control.bottom * scale}};
+    int cmd = (int)TrackPopupMenuEx(pm, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL |
+                                            TPM_LEFTBUTTON,
+                                    tp.rcExclude.left, tp.rcExclude.bottom, owner, &tp);
     DestroyMenu(pm);
     button = GetAsyncKeyState(VK_LBUTTON) < 0;
     return cmd ? (cmd & 0xFF) : 0;
@@ -557,11 +569,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CLOSE:
         if (hw && hw->go_away) post_part(hw, inGoAway, 0);
-        else if (hw && host_id(hw) == main_id) {
-            quit_requested = 1;
-            plat_shutdown();
-            ExitProcess(0);
-        }
         return 0;
     case WM_ERASEBKGND:
         return 1;

@@ -56,6 +56,13 @@ def pixel_counts(path, left, top, right, bottom):
     return counts
 
 
+def crop(path, left, top, right, bottom):
+    """The pixels of a screen rectangle, row by row, for comparing screenshots."""
+    w, h, px = read_bmp(path)
+    stride = (w * 3 + 3) & ~3
+    return b"".join(px[(h - 1 - y) * stride + left * 3:(h - 1 - y) * stride + right * 3] for y in range(top, bottom))
+
+
 NEW_GAME = ["wait 1200", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 600"]
 
 
@@ -117,6 +124,7 @@ class RuntimeUnitTest(unittest.TestCase):
     def test_unit_suite(self):
         r = subprocess.run([UNIT_EXE], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stderr, r"\d+ checks, 0 failures", "the suite stopped before its summary")
 
 
 class SourceTest(unittest.TestCase):
@@ -216,6 +224,35 @@ class GameTest(unittest.TestCase):
         self.assertLess(far_corner.get(0x808080, 0), 1000, "map did not grow across the desktop")
         self.assertLess(far_corner.get(0xFFFFFF, 0), 10000, "map grew but the game did not draw it")
         self.assertNotIn("Memory", r.stderr)
+
+    def test_sprite_size_popup_drops_down_like_a_windows_list(self):
+        """Options > Sprite Size (32, 24 or 16 pixels, 32 to start). The list drops down below
+        the control: a click opens it for a second click, a click elsewhere or Escape picks
+        nothing, a press dragged onto an item picks it, and it opens again each time."""
+        control = (346, 288, 494, 305)
+        item_v = lambda n: 306 + 1 + (n - 1) * 16 + 8
+        shots = [os.path.join(ROOT, "build", f"popup_{i}.bmp") for i in range(5)]
+        for s in shots:
+            if os.path.exists(s):
+                os.remove(s)
+        data = os.path.join(ROOT, "build", "td_popup")
+        shutil.rmtree(data, ignore_errors=True)
+        r = run_script("popup_script.txt", [
+            "wait 1200", "menu 2 4", "wait 60", "screenshot build/popup_0.bmp",
+            "mousedown 420 296", "mouseup", "wait 10", f"click 420 {item_v(2)}", "wait 30",
+            "screenshot build/popup_1.bmp",
+            "mousedown 420 296", "mouseup", "wait 10", "click 330 330", "wait 30",
+            "screenshot build/popup_2.bmp",
+            "mousedown 420 296", f"mousemove 420 {item_v(3)}", "mouseup", "wait 30",
+            "screenshot build/popup_3.bmp",
+            "mousedown 420 296", "mouseup", "wait 10", "key escape", "wait 30",
+            "screenshot build/popup_4.bmp", "quit"], data_dir=data)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        start, picked, cancelled, dragged, escaped = (crop(s, *control) for s in shots)
+        self.assertTrue(picked != start, "a click then a click on 24 x 24 did not pick it")
+        self.assertTrue(cancelled == picked, "a click away from the open list changed the size")
+        self.assertTrue(dragged not in (start, picked), "dragging onto 16 x 16 did not pick it")
+        self.assertTrue(escaped == dragged, "Escape on the open list changed the size")
 
     def test_game_opens_no_console_window(self):
         with open(EXE, "rb") as f:

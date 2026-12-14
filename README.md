@@ -12,6 +12,9 @@ application became a C function.
 - Each of the game's windows is a Windows window. The map carries the menu bar (File, Commands,
   Objects, and Help for the About box), opened with the mouse or Alt as usual; Status, Messages and
   Moves float above it and minimise with it. Dialogs block the other windows until answered.
+- Pop-up menus in dialogs, such as Sprite Size in Options, drop down below their control like a
+  Windows list: click to open it and click an item, or press and drag to an item. Escape or a
+  click elsewhere closes it without a change.
 - The map's resize border and maximise button grow it across the desktop, showing more of the
   dungeon, up to the game's own limit of 2576x752 Mac pixels. Closing it asks before quitting.
 - `--scale N` sets how many screen pixels draw each Mac pixel (default 2). The Mac desktop is the
