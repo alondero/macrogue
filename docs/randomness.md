@@ -39,8 +39,9 @@ and `DREL` resources (the `ZERO` resource supplies run lengths for zero-filled s
 The function receives a 16-bit word and:
 
 1. Stores it at `state[0]`.
-2. Fills `state[1..30]` with the 32-bit LCG
-   `state[i] = state[i-1] * 1103515245 + 12345`, clearing bit 31.
+2. Fills `state[1..30]` with the full 32-bit LCG
+   `state[i] = state[i-1] * 1103515245 + 12345` (bit 31 is cleared on the output path in
+   `f_031894`, not during seeding).
 3. Sets `ptr1 = base + initial_index * 4` and `ptr2 = base`.
 4. Calls `f_031894` `10 * 31 = 310` times to warm up the combined generator.
 

@@ -34,7 +34,7 @@ static double now_ms(void) {
     return boot_ms + (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart + virtual_ms;
 }
 
-uint32_t plat_ticks(void) { return (uint32_t)(now_ms() * 60.0 / 1000.0); }
+uint32_t plat_ticks(void) { return (uint32_t)(uint64_t)(now_ms() * 60.0 / 1000.0); }
 
 void plat_sleep_ms(int ms) {
     if (ms <= 0) return;

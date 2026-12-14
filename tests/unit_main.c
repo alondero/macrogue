@@ -301,8 +301,9 @@ static void flush_events(uint16_t mask) {
  * At startup it must not be a tiny process-relative value, or launches collide on the same seed. */
 static void test_tickcount_tracks_system_uptime(void) {
     use_native_windows(1);
+    PUSH32(0);
     TRAP(0xA975);
-    uint32_t actual = RD32(A(7));
+    uint32_t actual = POP32();
     uint32_t expected = (uint32_t)(GetTickCount64() * 60 / 1000);
     int32_t delta = (int32_t)(actual - expected);
     CHECK(delta >= -120 && delta <= 1200);
