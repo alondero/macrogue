@@ -62,6 +62,13 @@ int ev_get(uint16_t mask, uint32_t ev, int remove) {
         write_event(ev, e.what, e.message, e.where, e.modifiers);
         return 1;
     }
+    if (mask & (1 << evAutoKey)) {
+        HostEvent e;
+        if (plat_auto_key(&e, remove)) {
+            write_event(ev, e.what, e.message, e.where, e.modifiers);
+            return 1;
+        }
+    }
     if ((mask & (1 << evUpdate)) && wm_next_update(&w)) {
         write_event(ev, evUpdate, w, plat_mouse(), plat_modifiers());
         return 1;
@@ -127,6 +134,10 @@ static void t_FlushEvents(uint32_t op) {
     (void)op;
     uint16_t mask = (uint16_t)D(0);
     drain_host();
+    if (mask & (1 << evAutoKey)) {
+        HostEvent e;
+        plat_auto_key(&e, 1);
+    }
     for (int i = 0; i < neq; i++)
         if (mask & (1 << eq[i].what)) {
             memmove(&eq[i], &eq[i + 1], sizeof(HostEvent) * (neq - i - 1));

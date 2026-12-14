@@ -223,6 +223,7 @@ void plat_maybe_present(void);
 void plat_pump(int wait_ms);
 uint32_t plat_ticks(void);
 int plat_next_event(HostEvent *ev, int remove);
+int plat_auto_key(HostEvent *ev, int remove);
 void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);
 void plat_flush_events(void);
 Point plat_mouse(void);

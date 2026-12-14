@@ -164,12 +164,20 @@ static void paint_port_rect(uint32_t w) {
     TRAP(0xA8A2);
 }
 
-static int get_next_event(uint32_t ev) {
+static int get_next_event_mask(uint32_t ev, uint16_t mask) {
     PUSH16(0);
-    PUSH16(1 << evMouseDown);
+    PUSH16(mask);
     PUSH32(ev);
     TRAP(0xA970);
     return (POP16() >> 8) != 0;
+}
+
+static int get_next_event(uint32_t ev) {
+    return get_next_event_mask(ev, 1 << evMouseDown);
+}
+
+static int get_key_event(uint32_t ev) {
+    return get_next_event_mask(ev, (1 << evKeyDown) | (1 << evKeyUp) | (1 << evAutoKey));
 }
 
 static int find_window(Point pt, uint32_t *win) {
@@ -278,6 +286,93 @@ static HWND native_window(const char *title) {
     return FindWindowW(L"MacRogueWindow", w);
 }
 
+static void typematic_key(HWND h, int vk, int ch, int repeat) {
+    LPARAM lp = repeat ? (LPARAM)(1u << 30) : 0;
+    SendMessageW(h, WM_KEYDOWN, (WPARAM)vk, lp);
+    SendMessageW(h, WM_CHAR, (WPARAM)ch, lp);
+}
+
+static void flush_events(uint16_t mask) {
+    D(0) = mask;
+    TRAP(0xA032);
+}
+
+static void test_flush_events_clears_pending_autokey(void) {
+    use_native_windows(1);
+    uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Flush Repeats", 4, 0);
+    HWND h = native_window("Flush Repeats");
+    CHECK(h != NULL);
+    uint32_t ev = sys_alloc(16);
+    typematic_key(h, 'H', 'h', 0);
+    CHECK(get_key_event(ev) && RD16(ev) == evKeyDown);
+    typematic_key(h, 'H', 'h', 1);
+    flush_events(1 << evAutoKey);
+    CHECK(!get_key_event(ev));
+    dispose_window(w);
+    use_native_windows(0);
+}
+
+static void test_autokey_repeats_do_not_accumulate_or_overtake_keyup(void) {
+    use_native_windows(1);
+    uint16_t event_mask = RD16(LM_SysEvtMask);
+    WR16(LM_SysEvtMask, event_mask | (1 << evKeyUp));
+    uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Repeats", 4, 0);
+    HWND h = native_window("Repeats");
+    CHECK(h != NULL);
+    uint32_t ev = sys_alloc(16);
+    typematic_key(h, 'H', 'h', 0);
+    CHECK(get_key_event(ev) && RD16(ev) == evKeyDown && (RD32(ev + 2) & 0xFF) == 'h');
+
+    typematic_key(h, 'H', 'h', 1);
+    typematic_key(h, 'H', 'h', 1);
+    CHECK(get_key_event(ev) && RD16(ev) == evAutoKey);
+    CHECK(!get_key_event(ev));
+
+    typematic_key(h, 'H', 'h', 1);
+    CHECK(get_key_event(ev) && RD16(ev) == evAutoKey);
+
+    typematic_key(h, 'H', 'h', 1);
+    typematic_key(h, 'J', 'j', 0);
+    CHECK(get_key_event(ev) && RD16(ev) == evKeyDown && (RD32(ev + 2) & 0xFF) == 'j');
+    CHECK(!get_key_event(ev));
+    SendMessageW(h, WM_KEYUP, (WPARAM)'J', 0);
+    CHECK(get_key_event(ev) && RD16(ev) == evKeyUp);
+
+    typematic_key(h, 'H', 'h', 1);
+    SendMessageW(h, WM_KEYUP, (WPARAM)'H', 0);
+    CHECK(get_key_event(ev) && RD16(ev) == evKeyUp);
+    CHECK(!get_key_event(ev));
+
+    WR16(LM_SysEvtMask, event_mask);
+    dispose_window(w);
+    use_native_windows(0);
+}
+
+static void test_unmapped_keyup_cancels_pending_autokey(void) {
+    use_native_windows(1);
+    uint16_t event_mask = RD16(LM_SysEvtMask);
+    WR16(LM_SysEvtMask, event_mask | (1 << evKeyUp));
+    uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Unmapped Repeats", 4, 0);
+    HWND h = native_window("Unmapped Repeats");
+    CHECK(h != NULL);
+    uint32_t ev = sys_alloc(16);
+    LPARAM repeat = (LPARAM)(1u << 30);
+
+    SendMessageW(h, WM_KEYDOWN, VK_F5, repeat);
+    SendMessageW(h, WM_CHAR, 'x', repeat);
+    CHECK(get_key_event(ev) && RD16(ev) == evAutoKey);
+
+    SendMessageW(h, WM_KEYDOWN, VK_F5, repeat);
+    SendMessageW(h, WM_CHAR, 'x', repeat);
+    SendMessageW(h, WM_KEYUP, VK_F5, 0);
+    CHECK(get_key_event(ev) && RD16(ev) == evKeyUp);
+    CHECK(!get_key_event(ev));
+
+    WR16(LM_SysEvtMask, event_mask);
+    dispose_window(w);
+    use_native_windows(0);
+}
+
 static int close_box_enabled(HWND h) {
     if (!(GetWindowLongW(h, GWL_STYLE) & WS_SYSMENU)) return 0;
     UINT st = GetMenuState(GetSystemMenu(h, FALSE), SC_CLOSE, MF_BYCOMMAND);
@@ -343,6 +438,9 @@ static const struct { const char *name; TestFn fn; } tests[] = {
     {"native_resize_reaches_grow_window", test_native_resize_reaches_grow_window},
     {"native_menu_reaches_menu_select", test_native_menu_reaches_menu_select},
     {"click_belongs_to_the_window_it_landed_in", test_click_belongs_to_the_window_it_landed_in},
+    {"flush_events_clears_pending_autokey", test_flush_events_clears_pending_autokey},
+    {"autokey_repeats_do_not_accumulate_or_overtake_keyup", test_autokey_repeats_do_not_accumulate_or_overtake_keyup},
+    {"unmapped_keyup_cancels_pending_autokey", test_unmapped_keyup_cancels_pending_autokey},
     {"menu_bar_prefers_a_closable_window", test_menu_bar_prefers_a_closable_window},
     {"main_window_close_asks_the_game", test_main_window_close_asks_the_game},
     {"main_window_without_close_box_ignores_close", test_main_window_without_close_box_ignores_close},
