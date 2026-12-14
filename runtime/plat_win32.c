@@ -15,6 +15,7 @@ static int scale = 2;
 static POINT desk;
 static LARGE_INTEGER freq, t0;
 static double virtual_ms;
+static double boot_ms;
 static DWORD last_present_ms;
 static Point mouse;
 static int button;
@@ -30,7 +31,7 @@ static int autokey_pending;
 static double now_ms(void) {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
-    return (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart + virtual_ms;
+    return boot_ms + (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart + virtual_ms;
 }
 
 uint32_t plat_ticks(void) { return (uint32_t)(now_ms() * 60.0 / 1000.0); }
@@ -739,6 +740,10 @@ void plat_init(bool headless, int sc) {
     scale = sc < 1 ? 1 : sc;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
+    /* TickCount counts 60 Hz ticks since boot on the Mac; the game seeds its RNG from it.
+     * Windowed runs start from system uptime so separate launches get different seeds;
+     * headless runs keep virtual time zero-based for repeatable scripted tests. */
+    boot_ms = headless ? 0.0 : (double)GetTickCount64();
     if (!data_dir[0]) {
         GetModuleFileNameA(NULL, data_dir, MAX_PATH);
         char *slash = strrchr(data_dir, '\\');

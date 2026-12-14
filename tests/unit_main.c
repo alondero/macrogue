@@ -297,6 +297,18 @@ static void flush_events(uint16_t mask) {
     TRAP(0xA032);
 }
 
+/* TickCount on the Mac counts 60 Hz ticks since boot; the game seeds its RNG from its low word.
+ * At startup it must not be a tiny process-relative value, or launches collide on the same seed. */
+static void test_tickcount_tracks_system_uptime(void) {
+    use_native_windows(1);
+    TRAP(0xA975);
+    uint32_t actual = RD32(A(7));
+    uint32_t expected = (uint32_t)(GetTickCount64() * 60 / 1000);
+    int32_t delta = (int32_t)(actual - expected);
+    CHECK(delta >= -120 && delta <= 1200);
+    use_native_windows(0);
+}
+
 static void test_flush_events_clears_pending_autokey(void) {
     use_native_windows(1);
     uint32_t w = new_cwindow(mkrect(60, 40, 200, 240), "Flush Repeats", 4, 0);
@@ -438,6 +450,7 @@ static const struct { const char *name; TestFn fn; } tests[] = {
     {"native_resize_reaches_grow_window", test_native_resize_reaches_grow_window},
     {"native_menu_reaches_menu_select", test_native_menu_reaches_menu_select},
     {"click_belongs_to_the_window_it_landed_in", test_click_belongs_to_the_window_it_landed_in},
+    {"tickcount_tracks_system_uptime", test_tickcount_tracks_system_uptime},
     {"flush_events_clears_pending_autokey", test_flush_events_clears_pending_autokey},
     {"autokey_repeats_do_not_accumulate_or_overtake_keyup", test_autokey_repeats_do_not_accumulate_or_overtake_keyup},
     {"unmapped_keyup_cancels_pending_autokey", test_unmapped_keyup_cancels_pending_autokey},

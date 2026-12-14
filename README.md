@@ -98,3 +98,4 @@ Buildmesh writes agent hook files such as `.devin/hooks.v1.json` into each workt
 | `runtime/wm.c`, `menu.c`, `control.c`, `dialog.c`, `te.c`, `list.c` | Window, Menu, Control, Dialog, TextEdit and List Managers |
 | `runtime/event.c`, `sound.c`, `file.c`, `sane.c`, `mm.c`, `rsrc.c`, `misc.c` | Events, Sound Manager (waveOut), File Manager, SANE floating point, memory and resources |
 | `runtime/plat_win32.c` | the window, input, timing, clipboard, file dialogs and test scripts |
+| `docs/` | Research notes: [randomness and seeding](docs/randomness.md), [dungeon/item/trap/monster generation](docs/dungeon-generation.md) |
