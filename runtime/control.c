@@ -266,10 +266,9 @@ static int track_control(uint32_t c, Point start, uint32_t action) {
     if (action == 0xFFFFFFFFu) action = RD32(cp(c) + C_ACTION);
     if (ctl_kind(c) == KIND_POPUP) {
         Rect r = ctl_rect(c);
-        int cy = (r.top + r.bottom) / 2;
-        Point tl = wm_to_global(w, (Point){(int16_t)(cy - 9), r.left});
+        Point tl = wm_to_global(w, (Point){r.top, r.left}), br = wm_to_global(w, (Point){r.bottom, r.right});
         draw_control(c, 1);
-        int sel = menu_popup_select(popup_menu(c), tl.h, tl.v, ctl_val(c, C_VALUE));
+        int sel = menu_popup_select(popup_menu(c), mkrect(tl.v, tl.h, br.v, br.h), ctl_val(c, C_VALUE));
         draw_control(c, 0);
         if (sel > 0) set_value(c, sel);
         return sel > 0 ? part : 0;

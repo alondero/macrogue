@@ -1,18 +1,10 @@
 wait 1200
-mousedown 25 10
-wait 5
-mousemove 40 28
-wait 5
-mouseup
+menu 1 1
 wait 120
 screenshot build/about.bmp
 click 300 300
 wait 60
-mousedown 25 10
-wait 5
-mousemove 40 44
-wait 5
-mouseup
+menu 1 2
 wait 120
 screenshot build/help.bmp
 quit

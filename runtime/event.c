@@ -58,6 +58,7 @@ int ev_get(uint16_t mask, uint32_t ev, int remove) {
             memmove(&eq[i], &eq[i + 1], sizeof(HostEvent) * (neq - i - 1));
             neq--;
         }
+        if (e.what == evMouseDown) wm_note_mouse_down(&e);
         write_event(ev, e.what, e.message, e.where, e.modifiers);
         return 1;
     }

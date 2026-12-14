@@ -5,6 +5,8 @@
 CPU cpu;
 uint8_t *mem;
 int rt_trace_traps;
+int screen_w = 640, screen_h = 480;
+bool screen_fixed;
 
 static TrapFn tb_traps[1024];
 static TrapFn os_traps[256];
@@ -214,7 +216,7 @@ static void load_code(void) {
 }
 
 void rt_init(bool headless, int scale, const char *script) {
-    mem = (uint8_t *)calloc(LAYOUT_MEM_SIZE + 64, 1);
+    mem = (uint8_t *)calloc(LAYOUT_PIXELS_END + 64, 1);
     if (!mem) {
         fprintf(stderr, "out of memory\n");
         exit(1);
@@ -236,6 +238,7 @@ void rt_init(bool headless, int scale, const char *script) {
 }
 
 int rt_main(int argc, char **argv) {
+    plat_attach_console();
     bool headless = false;
     int scale = 2;
     const char *script = NULL;
@@ -246,6 +249,13 @@ int rt_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--script") && i + 1 < argc) script = argv[++i];
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) plat_set_data_dir(argv[++i]);
+        else if (!strcmp(argv[i], "--screen") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%dx%d", &screen_w, &screen_h) != 2 || screen_w < 640 || screen_h < 480) {
+                fprintf(stderr, "--screen needs WIDTHxHEIGHT, at least 640x480\n");
+                return 2;
+            }
+            screen_fixed = true;
+        }
         else if (!strcmp(argv[i], "--list-traps")) {
             traps_register_all();
             for (int t = 0; t < 1024; t++)

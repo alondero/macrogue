@@ -186,8 +186,15 @@ void rsrc_add_system(uint32_t type, int16_t id, const uint8_t *data, uint32_t le
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
 /* ---- platform ------------------------------------------------------------------- */
-#define SCREEN_W 640
-#define SCREEN_H 480
+/* The Mac screen covers the Windows desktop's work area (640x480 headless, or --screen WxH). */
+extern int screen_w, screen_h;
+extern bool screen_fixed;
+#define SCREEN_W screen_w
+#define SCREEN_H screen_h
+/* Windows draw into their own pixels, so the screen's own pixels (for ports that are not
+ * windows) need not cover the whole desktop: drawing past this is clipped. */
+#define SCREEN_BUF_W 640
+#define SCREEN_BUF_H 480
 #define MBAR_H 20
 
 enum { evNull = 0, evMouseDown = 1, evMouseUp = 2, evKeyDown = 3, evKeyUp = 4, evAutoKey = 5,
@@ -195,9 +202,20 @@ enum { evNull = 0, evMouseDown = 1, evMouseUp = 2, evKeyDown = 3, evKeyUp = 4, e
 enum { modActiveFlag = 1, modBtnState = 0x80, modCmdKey = 0x100, modShiftKey = 0x200,
        modAlphaLock = 0x400, modOptionKey = 0x800, modControlKey = 0x1000 };
 
-typedef struct { int what; uint32_t message; Point where; uint16_t modifiers; } HostEvent;
+/* A mouse-down from a native window names that window (win); a native close button, resize or
+ * menu choice also names the window part it stands for and its answer (result). */
+typedef struct {
+    int what;
+    uint32_t message;
+    Point where;
+    uint16_t modifiers;
+    uint32_t win;
+    int part;
+    uint32_t result;
+} HostEvent;
 
 void plat_init(bool headless, int scale);
+void plat_attach_console(void);
 void plat_set_data_dir(const char *dir);
 void plat_shutdown(void);
 void plat_present(void);
@@ -205,14 +223,13 @@ void plat_maybe_present(void);
 void plat_pump(int wait_ms);
 uint32_t plat_ticks(void);
 int plat_next_event(HostEvent *ev, int remove);
+void plat_post_mouse_down(Point where, uint32_t win, int part, uint32_t result);
 void plat_flush_events(void);
 Point plat_mouse(void);
 int plat_button(void);
 uint16_t plat_modifiers(void);
 void plat_keymap(uint8_t out[16]);
 void plat_beep(void);
-void plat_set_title(const char *s);
-int plat_quit_requested(void);
 const char *plat_data_dir(void);
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen);
 void plat_sleep_ms(int ms);
@@ -221,6 +238,39 @@ int plat_clipboard_get(char **mac_text);
 void plat_screenshot(const char *path);
 int trap_is_registered(uint32_t op);
 extern bool plat_headless;
+
+/* Native windows: one per Mac window, each showing that window's own pixels. Ids are 0 when
+ * headless. The main window carries the menu bar and owns the others. */
+int plat_win_create(uint32_t macw, int proc, int go_away, const char *title);
+void plat_win_destroy(int id);
+void plat_win_set_title(int id, const char *title);
+/* content in Mac global coordinates; pixels is the Mac address of width x height 32-bit pixels */
+void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int height);
+void plat_win_show(int id, int show, int activate);
+void plat_win_activate(int id);
+void plat_win_enable(int id, int enable);
+void plat_win_set_main(int id);
+/* native resize started from the Mac grow box; returns 0 if the size did not change */
+int plat_win_track_grow(int id, int *width, int *height);
+void plat_menu_changed(void);
+/* native popup menu at global top-left where; returns the item, 0 for none, -1 when headless */
+int plat_popup_menu(uint32_t menu, Rect control, int cur);
+
+/* Window Manager callbacks for native window changes made by the user */
+void wm_host_moved(uint32_t w, int h, int v);
+void wm_host_activated(uint32_t w);
+uint32_t wm_find_by_title(const char *title);
+uint32_t wm_screen_pixel(int h, int v);
+
+/* Menu Manager data for the native menu bar */
+typedef struct { int enabled, separator, checked, key; } MenuItemState;
+int menu_bar_count(void);
+uint32_t menu_bar_get(int index);
+int16_t menu_get_id(uint32_t m);
+void menu_get_title(uint32_t m, char *out, int max);
+int menu_count_items(uint32_t m);
+void menu_item_text(uint32_t m, int item, char *out, int max);
+void menu_item_state(uint32_t m, int item, MenuItemState *out);
 
 /* scripted input for headless tests */
 void script_load(const char *path);

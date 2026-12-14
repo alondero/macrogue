@@ -103,6 +103,9 @@ uint32_t port_bk(uint32_t port);
 uint32_t screen_pixmap(void);
 uint32_t main_gdevice(void);
 
+/* a window's bitmap draws into that window's own pixels (wm.c) */
+int wm_window_surface(uint32_t bitmap, Surface *out);
+
 void ctx_from_port(DrawCtx *c, uint32_t port);
 void ctx_screen(DrawCtx *c, const HRgn *clip);
 void ctx_free(DrawCtx *c);

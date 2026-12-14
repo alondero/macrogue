@@ -111,7 +111,8 @@ def build(clean=False, extra_objs=(), exe=EXE, main_src=None, source=ARCHIVE, rs
         print("\n".join(errors))
         sys.exit("compile failed")
     objs = [j[1] for j in jobs] + list(extra_objs)
-    r = subprocess.run([gcc, "-o", exe] + objs + LIBS, capture_output=True, text=True)
+    gui = ["-mwindows"] if main_src is None else []  # the game opens no console window; unit tests do
+    r = subprocess.run([gcc, "-o", exe] + objs + LIBS + gui, capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stdout + r.stderr)
         sys.exit("link failed")

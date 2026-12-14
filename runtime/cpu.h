@@ -41,6 +41,27 @@ static inline void WR32(uint32_t a, uint32_t v) {
     mem[a + 3] = (uint8_t)v;
 }
 
+/* Pixel access: like the above, but also reaching window pixels past the 24-bit space. */
+static inline uint32_t PX_RD8(uint32_t a) { return a < LAYOUT_PIXELS_END ? mem[a] : 0; }
+static inline uint32_t PX_RD16(uint32_t a) { return a < LAYOUT_PIXELS_END ? ((uint32_t)mem[a] << 8) | mem[a + 1] : 0; }
+static inline uint32_t PX_RD32(uint32_t a) {
+    if (a >= LAYOUT_PIXELS_END) return 0;
+    return ((uint32_t)mem[a] << 24) | ((uint32_t)mem[a + 1] << 16) | ((uint32_t)mem[a + 2] << 8) | mem[a + 3];
+}
+static inline void PX_WR8(uint32_t a, uint32_t v) { if (a < LAYOUT_PIXELS_END) mem[a] = (uint8_t)v; }
+static inline void PX_WR16(uint32_t a, uint32_t v) {
+    if (a >= LAYOUT_PIXELS_END) return;
+    mem[a] = (uint8_t)(v >> 8);
+    mem[a + 1] = (uint8_t)v;
+}
+static inline void PX_WR32(uint32_t a, uint32_t v) {
+    if (a >= LAYOUT_PIXELS_END) return;
+    mem[a] = (uint8_t)(v >> 24);
+    mem[a + 1] = (uint8_t)(v >> 16);
+    mem[a + 2] = (uint8_t)(v >> 8);
+    mem[a + 3] = (uint8_t)v;
+}
+
 #define SX8(v) ((uint32_t)(int32_t)(int8_t)(v))
 #define SX16(v) ((uint32_t)(int32_t)(int16_t)(v))
 

@@ -130,175 +130,29 @@ static void append_meta(uint32_t m, const char *data) {
     calc_size(m);
 }
 
-/* ---- drawing ------------------------------------------------------------------------- */
-static const char *apple_title = "\x14";
+/* ---- native menu bar data ------------------------------------------------------------- */
+/* The menus are shown by the native menu bar of the main window (plat_win32.c), which reads
+ * them through these functions whenever it is rebuilt or a menu is opened. */
+int menu_bar_count(void) { return nbar; }
+uint32_t menu_bar_get(int index) { return index >= 0 && index < nbar ? bar[index] : 0; }
+int16_t menu_get_id(uint32_t m) { return menu_id(m); }
+void menu_get_title(uint32_t m, char *out, int max) { pstr_to_c(mp(m) + 14, out, max); }
 
-static int title_width(uint32_t m) {
-    char t[256];
-    pstr_to_c(mp(m) + 14, t, sizeof t);
-    if (!strcmp(t, apple_title)) return 30;
-    return text_width(BAR_FONT, 12, 0, (const uint8_t *)t, (int)strlen(t)) + 20;
-}
-
-static int title_left(int idx) {
-    int x = 10;
-    for (int i = 0; i < idx; i++) x += title_width(bar[i]);
-    return x;
-}
-
-static void draw_apple(DrawCtx *c, int x, int y, uint32_t rgb) {
-    static const char *apple[12] = {
-        "      ## ", "     ##  ", "  ### ###", " ########", "######## ", "######## ",
-        "######## ", "#########", " ########", " ########", "  ###### ", "   ## ## "};
-    for (int r = 0; r < 12; r++)
-        for (int k = 0; apple[r][k]; k++)
-            if (apple[r][k] == '#') ctx_solid_rect(c, mkrect(y + r, x + k, y + r + 1, x + k + 1), rgb);
-}
-
-static void draw_title(DrawCtx *c, int idx, int hil) {
-    uint32_t m = bar[idx];
-    int x = title_left(idx), w = title_width(m);
-    Rect r = mkrect(0, x, MBAR_H - 1, x + w);
-    ctx_solid_rect(c, r, hil ? 0 : 0xFFFFFF);
-    uint32_t col = hil ? 0xFFFFFF : (item_enabled(m, 0) ? 0 : 0x888888);
-    char t[256];
-    pstr_to_c(mp(m) + 14, t, sizeof t);
-    if (!strcmp(t, apple_title)) draw_apple(c, x + 10, 4, col);
-    else {
-        uint32_t fg = c->fg;
-        c->fg = col;
-        ctx_draw_text(c, x + 10, 14, (const uint8_t *)t, (int)strlen(t), BAR_FONT, 12, 0, 1);
-        c->fg = fg;
-    }
-}
-
-void menu_draw_bar(void) {
-    DrawCtx c;
-    ctx_screen(&c, NULL);
-    ctx_solid_rect(&c, mkrect(0, 0, MBAR_H - 1, SCREEN_W), 0xFFFFFF);
-    ctx_solid_rect(&c, mkrect(MBAR_H - 1, 0, MBAR_H, SCREEN_W), 0);
-    for (int i = 0; i < nbar; i++) draw_title(&c, i, menu_id(bar[i]) == hilited_id);
-    ctx_free(&c);
-}
-
-static Rect menu_rect(int idx) {
-    uint32_t m = bar[idx];
-    calc_size(m);
-    int x = title_left(idx);
-    int w = (int16_t)RD16(mp(m) + 2), h = (int16_t)RD16(mp(m) + 4);
-    if (x + w + 2 > SCREEN_W) x = SCREEN_W - w - 2;
-    return mkrect(MBAR_H - 1, x, MBAR_H - 1 + h + 2, x + w + 2);
-}
-
-static void draw_item(DrawCtx *c, uint32_t m, Rect mr, int i, int hil) {
-    Rect ir = mkrect(mr.top + 1 + (i - 1) * ITEM_H, mr.left + 1, mr.top + 1 + i * ITEM_H, mr.right - 1);
-    ctx_solid_rect(c, ir, hil ? 0 : 0xFFFFFF);
-    if (is_separator(m, i)) {
-        for (int x = ir.left; x < ir.right; x += 2) ctx_solid_rect(c, mkrect(ir.top + 8, x, ir.top + 9, x + 1), 0x888888);
-        return;
-    }
-    uint32_t p = item_ptr(m, i);
-    int tl = RD8(p);
-    int key = RD8(p + tl + 2), mark = RD8(p + tl + 3), face = RD8(p + tl + 4);
-    uint32_t col = hil ? 0xFFFFFF : item_enabled(m, i) ? 0 : 0x888888;
-    uint32_t fg = c->fg;
-    c->fg = col;
-    char t[256];
-    item_text(m, i, t, sizeof t);
-    ctx_draw_text(c, ir.left + 14, ir.top + 12, (const uint8_t *)t, (int)strlen(t), BAR_FONT, 12, face, 1);
-    if (mark) {
-        uint8_t mk = mark == 0x12 ? 0xC3 : (uint8_t)mark;
-        ctx_draw_text(c, ir.left + 2, ir.top + 12, &mk, 1, BAR_FONT, 12, 0, 1);
-    }
-    if (key) {
-        char ks[16];
-        snprintf(ks, sizeof ks, "Ctrl+%c", key >= 'a' && key <= 'z' ? key - 32 : key);
-        int kw = text_width(BAR_FONT, 12, 0, (const uint8_t *)ks, (int)strlen(ks));
-        ctx_draw_text(c, ir.right - kw - 8, ir.top + 12, (const uint8_t *)ks, (int)strlen(ks), BAR_FONT, 12, 0, 1);
-    }
-    c->fg = fg;
-}
-
-static void draw_menu(DrawCtx *c, int idx, Rect mr) {
-    uint32_t m = bar[idx];
-    Rect box = mkrect(mr.top, mr.left, mr.bottom - 1, mr.right - 1);
-    ctx_solid_rect(c, box, 0xFFFFFF);
-    ctx_frame_rect(c, box, 1, 1, 0);
-    ctx_solid_rect(c, mkrect(box.bottom, box.left + 2, mr.bottom, mr.right), 0);
-    ctx_solid_rect(c, mkrect(box.top + 2, box.right, mr.bottom, mr.right), 0);
-    int n = count_items(m);
-    for (int i = 1; i <= n; i++) draw_item(c, m, box, i, 0);
+void menu_item_state(uint32_t m, int item, MenuItemState *out) {
+    memset(out, 0, sizeof *out);
+    uint32_t p = item_ptr(m, item);
+    if (!p && item) return;
+    out->enabled = item_enabled(m, 0) && item_enabled(m, item);
+    if (!item) return;
+    out->separator = is_separator(m, item);
+    out->key = RD8(p + RD8(p) + 2);
+    out->checked = RD8(p + RD8(p) + 3) != 0;
 }
 
 static int find_bar_index(int16_t id) {
     for (int i = 0; i < nbar; i++)
         if (menu_id(bar[i]) == id) return i;
     return -1;
-}
-
-/* ---- tracking ------------------------------------------------------------------------------ */
-static uint32_t menu_select(Point start) {
-    (void)start;
-    DrawCtx c;
-    ctx_screen(&c, NULL);
-    int open = -1, item = 0;
-    Rect open_r = {0, 0, 0, 0};
-    uint32_t *saved = NULL;
-    for (;;) {
-        Point m = plat_mouse();
-        int over = -1;
-        if (m.v >= 0 && m.v < MBAR_H)
-            for (int i = 0; i < nbar; i++) {
-                int x = title_left(i), w = title_width(bar[i]);
-                if (m.h >= x && m.h < x + w) over = i;
-            }
-        if (over >= 0 && over != open) {
-            if (open >= 0) {
-                wm_restore_under(open_r, saved);
-                draw_title(&c, open, 0);
-            }
-            open = over;
-            item = 0;
-            draw_title(&c, open, 1);
-            open_r = menu_rect(open);
-            wm_save_under(open_r, &saved);
-            if (item_enabled(bar[open], 0)) draw_menu(&c, open, open_r);
-        }
-        int new_item = 0;
-        if (open >= 0 && item_enabled(bar[open], 0) && pt_in_rect(m, mkrect(open_r.top + 1, open_r.left, open_r.bottom - 2, open_r.right - 1))) {
-            new_item = (m.v - open_r.top - 1) / ITEM_H + 1;
-            if (new_item > count_items(bar[open]) || !item_enabled(bar[open], new_item) || is_separator(bar[open], new_item)) new_item = 0;
-        }
-        if (new_item != item) {
-            Rect box = mkrect(open_r.top, open_r.left, open_r.bottom - 1, open_r.right - 1);
-            if (item) draw_item(&c, bar[open], box, item, 0);
-            item = new_item;
-            if (item) draw_item(&c, bar[open], box, item, 1);
-        }
-        if (!plat_button()) break;
-        wm_track_pump();
-    }
-    uint32_t result = 0;
-    if (open >= 0) {
-        if (item) {
-            Rect box = mkrect(open_r.top, open_r.left, open_r.bottom - 1, open_r.right - 1);
-            for (int k = 0; k < 2; k++) {
-                draw_item(&c, bar[open], box, item, 0);
-                plat_present();
-                plat_sleep_ms(40);
-                draw_item(&c, bar[open], box, item, 1);
-                plat_present();
-                plat_sleep_ms(40);
-            }
-            result = ((uint32_t)(uint16_t)menu_id(bar[open]) << 16) | (uint32_t)item;
-            hilited_id = menu_id(bar[open]);
-        } else {
-            draw_title(&c, open, 0);
-        }
-        wm_restore_under(open_r, saved);
-    }
-    ctx_free(&c);
-    return result;
 }
 
 static uint32_t menu_key(int ch) {
@@ -312,7 +166,6 @@ static uint32_t menu_key(int ch) {
             if (key >= 'A' && key <= 'Z') key += 32;
             if (key && key == ch && item_enabled(m, k)) {
                 hilited_id = menu_id(m);
-                menu_draw_bar();
                 return ((uint32_t)(uint16_t)menu_id(m) << 16) | (uint32_t)k;
             }
         }
@@ -320,8 +173,15 @@ static uint32_t menu_key(int ch) {
     return 0;
 }
 
+/* A choice from the native menu bar reaches the game as a click in the menu bar. */
+static uint32_t menu_select(Point start) {
+    uint32_t r = wm_take_menu_choice(start);
+    if (r) hilited_id = (int16_t)(r >> 16);
+    return r;
+}
+
 /* ---- traps ------------------------------------------------------------------------------------ */
-static void t_InitMenus(uint32_t op) { (void)op; nbar = 0; hilited_id = 0; menu_draw_bar(); }
+static void t_InitMenus(uint32_t op) { (void)op; nbar = 0; hilited_id = 0; plat_menu_changed(); }
 static void t_GetMenu(uint32_t op) {
     (void)op;
     int16_t id = pop_w();
@@ -402,6 +262,7 @@ static void t_InsertMenu(uint32_t op) {
     memmove(&bar[at + 1], &bar[at], sizeof(uint32_t) * (nbar - at));
     bar[at] = m;
     nbar++;
+    plat_menu_changed();
 }
 static void t_DeleteMenu(uint32_t op) {
     (void)op;
@@ -410,10 +271,11 @@ static void t_DeleteMenu(uint32_t op) {
     if (i < 0) return;
     memmove(&bar[i], &bar[i + 1], sizeof(uint32_t) * (nbar - i - 1));
     nbar--;
+    plat_menu_changed();
 }
-static void t_ClearMenuBar(uint32_t op) { (void)op; nbar = 0; }
-static void t_DrawMenuBar(uint32_t op) { (void)op; menu_draw_bar(); }
-static void t_HiliteMenu(uint32_t op) { (void)op; hilited_id = pop_w(); menu_draw_bar(); }
+static void t_ClearMenuBar(uint32_t op) { (void)op; nbar = 0; plat_menu_changed(); }
+static void t_DrawMenuBar(uint32_t op) { (void)op; plat_menu_changed(); }
+static void t_HiliteMenu(uint32_t op) { (void)op; hilited_id = pop_w(); }
 static void t_FlashMenuBar(uint32_t op) { (void)op; pop_w(); }
 static void t_DisposeMenu(uint32_t op) { (void)op; mm_dispose_handle(pop_l()); }
 static void t_CalcMenuSize(uint32_t op) { (void)op; calc_size(pop_l()); }
@@ -430,8 +292,8 @@ static void set_enable(uint32_t m, int item, int on) {
     else f &= ~(1u << item);
     WR32(mp(m) + 10, f);
 }
-static void t_EnableItem(uint32_t op) { (void)op; int16_t i = pop_w(); uint32_t m = pop_l(); set_enable(m, i, 1); if (!i) menu_draw_bar(); }
-static void t_DisableItem(uint32_t op) { (void)op; int16_t i = pop_w(); uint32_t m = pop_l(); set_enable(m, i, 0); if (!i) menu_draw_bar(); }
+static void t_EnableItem(uint32_t op) { (void)op; int16_t i = pop_w(); uint32_t m = pop_l(); set_enable(m, i, 1); if (!i) plat_menu_changed(); }
+static void t_DisableItem(uint32_t op) { (void)op; int16_t i = pop_w(); uint32_t m = pop_l(); set_enable(m, i, 0); if (!i) plat_menu_changed(); }
 static void t_CheckItem(uint32_t op) {
     (void)op;
     int on = pop_bool();
@@ -546,42 +408,36 @@ uint32_t menu_load(int16_t id) {
 int menu_count_items(uint32_t m) { return count_items(m); }
 void menu_item_text(uint32_t m, int item, char *out, int max) { item_text(m, item, out, max); }
 
-int menu_popup_select(uint32_t m, int left, int top, int cur) {
+/* A pop-up menu drops down from its control as a Windows list does, never covering it. Releasing
+ * the press on an item picks it; releasing anywhere else leaves the list open for a click, which
+ * picks the item under it, or nothing if it lands elsewhere or Escape is pressed. Headless runs
+ * lay the list out below the control with ITEM_H rows. */
+int menu_popup_select(uint32_t m, Rect control, int cur) {
+    int item = plat_popup_menu(m, control, cur);
+    if (item >= 0) return item;
     calc_size(m);
     int n = count_items(m);
-    int w = (int16_t)RD16(mp(m) + 2), h = n * ITEM_H;
-    if (cur < 1) cur = 1;
-    int y = top - (cur - 1) * ITEM_H - 1;
-    if (y < MBAR_H) y = MBAR_H;
-    if (y + h + 3 > SCREEN_H) y = SCREEN_H - h - 3;
-    Rect mr = mkrect(y, left, y + h + 3, left + w + 3);
-    Rect box = mkrect(mr.top, mr.left, mr.bottom - 1, mr.right - 1);
-    uint32_t *saved;
-    wm_save_under(mr, &saved);
-    DrawCtx c;
-    ctx_screen(&c, NULL);
-    ctx_solid_rect(&c, box, 0xFFFFFF);
-    ctx_frame_rect(&c, box, 1, 1, 0);
-    ctx_solid_rect(&c, mkrect(box.bottom, box.left + 2, mr.bottom, mr.right), 0);
-    ctx_solid_rect(&c, mkrect(box.top + 2, box.right, mr.bottom, mr.right), 0);
-    for (int i = 1; i <= n; i++) draw_item(&c, m, box, i, 0);
-    int item = 0;
-    for (;;) {
-        Point p = plat_mouse();
-        int ni = 0;
-        if (pt_in_rect(p, mkrect(box.top + 1, box.left, box.bottom - 1, box.right))) {
-            ni = (p.v - box.top - 1) / ITEM_H + 1;
-            if (ni > n || !item_enabled(m, ni) || is_separator(m, ni)) ni = 0;
+    int w = (int16_t)RD16(mp(m) + 2) + 2;
+    if (w < control.right - control.left) w = control.right - control.left;
+    int top = control.bottom + 1;
+    if (top + n * ITEM_H + 1 > SCREEN_H) top = control.top - 1 - n * ITEM_H;
+    Rect list = mkrect(top, control.left, top + n * ITEM_H, control.left + w);
+    while (plat_button()) wm_track_pump();
+    Point p = plat_mouse();
+    if (!pt_in_rect(p, list)) {
+        HostEvent e;
+        for (;;) {
+            if (plat_next_event(&e, 1)) {
+                if (e.what == evMouseDown) break;
+                if (e.what == evKeyDown && (e.message & 0xFF) == 0x1B) return 0;
+                continue;
+            }
+            wm_track_pump();
         }
-        if (ni != item) {
-            if (item) draw_item(&c, m, box, item, 0);
-            item = ni;
-            if (item) draw_item(&c, m, box, item, 1);
-        }
-        if (!plat_button()) break;
-        wm_track_pump();
+        while (plat_button()) wm_track_pump();
+        p = plat_mouse();
+        if (!pt_in_rect(p, list)) return 0;
     }
-    ctx_free(&c);
-    wm_restore_under(mr, saved);
-    return item;
+    item = (p.v - top) / ITEM_H + 1;
+    return item <= n && item_enabled(m, item) && !is_separator(m, item) ? item : 0;
 }
