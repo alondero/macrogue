@@ -684,7 +684,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYUP: {
         int mk = mac_keycode((int)wp);
         set_key(mk, 0);
-        post_key_up((uint32_t)((mk & 0xFF) << 8), plat_modifiers());
+        post_key_up((uint32_t)(((mk < 0 ? 0 : mk) & 0xFF) << 8), plat_modifiers());
         if (msg == WM_SYSKEYUP) break;
         return 0;
     }
