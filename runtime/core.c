@@ -1,10 +1,13 @@
 /* Process startup, A5 world construction, dynamic dispatch and trap routing. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <stdio.h>
 #include "runtime.h"
 
 CPU cpu;
 uint8_t *mem;
 int rt_trace_traps;
+int rt_lag_trace;
 int screen_w = 640, screen_h = 480;
 bool screen_fixed;
 
@@ -12,6 +15,7 @@ static TrapFn tb_traps[1024];
 static TrapFn os_traps[256];
 
 void rt_log(const char *fmt, ...) {
+    if (rt_lag_trace) fprintf(stderr, "lag %lu ", (unsigned long)GetTickCount());
     va_list ap;
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
@@ -26,6 +30,24 @@ static void dump_state(void) {
     fprintf(stderr, "  stack:");
     for (int i = 0; i < 12; i++) fprintf(stderr, " %08X", RD32(A(7) + 4 * i));
     fprintf(stderr, "\n");
+}
+
+void rt_lag(const char *fmt, ...) {
+    if (!rt_lag_trace) return;
+    static LARGE_INTEGER freq, t0;
+    LARGE_INTEGER t;
+    if (!freq.QuadPart) {
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&t0);
+    }
+    QueryPerformanceCounter(&t);
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "lag %.3f ", (double)(t.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc(10, stderr);
+    fflush(stderr);
 }
 
 void rt_fatal(const char *fmt, ...) {
@@ -245,6 +267,7 @@ int rt_main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless")) headless = true;
         else if (!strcmp(argv[i], "--trace-traps")) rt_trace_traps = 1;
+        else if (!strcmp(argv[i], "--trace-lag")) rt_lag_trace = 1;
         else if (!strcmp(argv[i], "--trace-all")) rt_trace_traps = 2;
         else if (!strcmp(argv[i], "--script") && i + 1 < argc) script = argv[++i];
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = atoi(argv[++i]);

@@ -43,6 +43,7 @@ void plat_sleep_ms(int ms) {
 }
 
 static void push_full(int what, uint32_t msg, uint16_t mods, Point where, uint32_t win, int part, uint32_t result) {
+    if (what == evKeyDown) rt_lag("host-key msg=%08X", msg);
     int n = (qtail + 1) % QSIZE;
     if (n == qhead) return;
     HostEvent *e = &queue[qtail];
@@ -202,7 +203,7 @@ typedef struct {
     int pw, ph;
     uint32_t *dib;
     int dib_cap;
-    int in_sizemove, size_pending;
+    int in_sizemove, size_pending, dirty;
 } HostWin;
 
 static HostWin hosts[MAXHOST];   /* id = index + 1 */
@@ -334,6 +335,7 @@ static void blit(HostWin *hw, HDC dc) {
         dh = hw->ph * scale;
         StretchDIBits(dc, 0, 0, dw, dh, 0, 0, hw->pw, hw->ph, hw->dib, &bi, DIB_RGB_COLORS, SRCCOPY);
     }
+    hw->dirty = 0;
     HBRUSH white = (HBRUSH)GetStockObject(WHITE_BRUSH);
     if (cr.right > dw) {
         RECT r = {dw, 0, cr.right, cr.bottom};
@@ -395,6 +397,7 @@ void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int he
     hw->pixels = pixels;
     hw->pw = width;
     hw->ph = height;
+    hw->dirty = 1;
     place(hw);
     InvalidateRect(hw->hwnd, NULL, FALSE);
 }
@@ -778,14 +781,21 @@ void plat_shutdown(void) {
 
 void plat_present(void) {
     if (plat_headless) return;
+    int presented = 0;
     for (int i = 0; i < MAXHOST; i++) {
         HostWin *hw = &hosts[i];
-        if (!hw->hwnd || !IsWindowVisible(hw->hwnd) || IsIconic(hw->hwnd)) continue;
+        if (!hw->hwnd || !hw->dirty || !IsWindowVisible(hw->hwnd) || IsIconic(hw->hwnd)) continue;
         HDC dc = GetDC(hw->hwnd);
         blit(hw, dc);
         ReleaseDC(hw->hwnd, dc);
+        presented = 1;
     }
-    last_present_ms = GetTickCount();
+    if (presented) last_present_ms = GetTickCount();
+}
+
+void plat_win_dirty(int id) {
+    HostWin *hw = host(id);
+    if (hw) hw->dirty = 1;
 }
 
 void plat_maybe_present(void) {
@@ -802,7 +812,7 @@ void plat_pump(int wait_ms) {
         return;
     }
     if (menu_dirty) rebuild_menubar();
-    plat_maybe_present();
+    if (wait_ms > 0) plat_maybe_present();
     if (wait_ms > 0 && qhead == qtail) MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)wait_ms, QS_ALLINPUT);
     MSG m;
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
@@ -817,8 +827,10 @@ void plat_beep(void) {
     if (!plat_headless) MessageBeep(MB_OK);
 }
 
+static char **script_lines;
+
 int plat_file_dialog(int save, const char *prompt, const char *defname, char *out, int outlen) {
-    if (plat_headless) {
+    if (plat_headless || script_lines) {
         snprintf(out, outlen, "%s\\%s", data_dir, defname && *defname ? defname : "Rogue.save");
         return 1;
     }
@@ -842,7 +854,6 @@ int plat_file_dialog(int save, const char *prompt, const char *defname, char *ou
 }
 
 /* ---- input scripts -------------------------------------------------------------------------- */
-static char **script_lines;
 static int script_n, script_pos;
 static double script_wait_until;
 bool script_exit_when_done;
@@ -919,6 +930,13 @@ void script_tick(void) {
             push_event(evKeyDown, (0x24 << 8) | 0x0D, modBtnState);
         } else if (!strcmp(l, "key escape")) {
             push_event(evKeyDown, (0x35 << 8) | 0x1B, modBtnState);
+        } else if (!strncmp(l, "key ", 4)) {
+            const char *name = l + 4;
+            struct { const char *name; int code, ch; } keys[] = {
+                {"left", 0x7B, 0x1C}, {"right", 0x7C, 0x1D}, {"down", 0x7D, 0x1F}, {"up", 0x7E, 0x1E}
+            };
+            for (int i = 0; i < 4; i++)
+                if (!strcmp(name, keys[i].name)) push_event(evKeyDown, (keys[i].code << 8) | keys[i].ch, modBtnState);
         } else if (sscanf(l, "cmd %255s", arg) == 1) {
             push_event(evKeyDown, (uint8_t)arg[0], modBtnState | modCmdKey);
         } else if (sscanf(l, "menu %d %d", &x, &y) == 2) {
@@ -958,6 +976,7 @@ void script_tick(void) {
             button = 0;
             push_event(evMouseUp, 0, modBtnState);
         } else if (sscanf(l, "screenshot %255s", arg) == 1) {
+            rt_lag("screenshot %s", arg);
             plat_screenshot(arg);
         } else if (sscanf(l, "dumpwindows %255s", arg) == 1) {
             dump_windows(arg);

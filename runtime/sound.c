@@ -9,8 +9,9 @@ enum { nullCmd = 0, quietCmd = 3, flushCmd = 4, callBackCmd = 13, soundCmd = 80,
 typedef struct {
     uint32_t chan;           /* SndChannel pointer in 68k memory */
     uint32_t user_routine;
-    HWAVEOUT wo;
+    int dev;
     WAVEHDR hdr;
+    int prepared;
     uint8_t *pcm;
     int playing;
     uint32_t done_tick;      /* headless: tick at which playback ends */
@@ -21,6 +22,37 @@ typedef struct {
 #define MAXCHAN 8
 static Chan chans[MAXCHAN];
 
+typedef struct {
+    HWAVEOUT wo;
+    uint32_t rate;
+    int inuse;
+} WaveDevice;
+
+#define MAXWAVEDEV 8
+static WaveDevice wave_devs[MAXWAVEDEV];
+
+static int acquire_wave_device(uint32_t rate) {
+    int empty = -1, reusable = -1;
+    for (int i = 0; i < MAXWAVEDEV; i++) {
+        if (wave_devs[i].inuse) continue;
+        if (wave_devs[i].wo && wave_devs[i].rate == rate) {
+            wave_devs[i].inuse = 1;
+            return i;
+        }
+        if (!wave_devs[i].wo && empty < 0) empty = i;
+        else if (reusable < 0) reusable = i;
+    }
+    int slot = empty >= 0 ? empty : reusable;
+    if (slot < 0) return -1;
+    if (wave_devs[slot].wo) waveOutClose(wave_devs[slot].wo);
+    wave_devs[slot].wo = NULL;
+    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, rate, rate, 1, 8, 0};
+    if (waveOutOpen(&wave_devs[slot].wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return -1;
+    wave_devs[slot].rate = rate;
+    wave_devs[slot].inuse = 1;
+    return slot;
+}
+
 static Chan *chan_of(uint32_t p) {
     for (int i = 0; i < MAXCHAN; i++)
         if (chans[i].chan == p && p) return &chans[i];
@@ -28,11 +60,13 @@ static Chan *chan_of(uint32_t p) {
 }
 
 static void stop(Chan *c) {
-    if (c->wo) {
-        waveOutReset(c->wo);
-        waveOutUnprepareHeader(c->wo, &c->hdr, sizeof c->hdr);
-        waveOutClose(c->wo);
-        c->wo = NULL;
+    if (c->dev >= 0) {
+        WaveDevice *wd = &wave_devs[c->dev];
+        waveOutReset(wd->wo);
+        if (c->prepared) waveOutUnprepareHeader(wd->wo, &c->hdr, sizeof c->hdr);
+        c->prepared = 0;
+        wd->inuse = 0;
+        c->dev = -1;
     }
     free(c->pcm);
     c->pcm = NULL;
@@ -41,7 +75,7 @@ static void stop(Chan *c) {
 
 static int finished(Chan *c) {
     if (!c->playing) return 1;
-    if (plat_headless || !c->wo) return plat_ticks() >= c->done_tick;
+    if (plat_headless || c->dev < 0) return plat_ticks() >= c->done_tick;
     return (c->hdr.dwFlags & WHDR_DONE) != 0;
 }
 
@@ -94,18 +128,25 @@ static void start(Chan *c, const uint8_t *d, uint32_t len) {
     c->playing = 1;
     c->done_tick = plat_ticks() + (n * 60) / rate + 1;
     if (plat_headless) return;
-    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, rate, rate, 1, 8, 0};
-    if (waveOutOpen(&c->wo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
-        c->wo = NULL;
-        return;
-    }
+    rt_lag("snd acquire before");
+    c->dev = acquire_wave_device(rate);
+    rt_lag("snd acquire dev=%d", c->dev);
+    if (c->dev < 0) return;
     c->pcm = (uint8_t *)malloc(n ? n : 1);
     memcpy(c->pcm, samples, n);
     memset(&c->hdr, 0, sizeof c->hdr);
     c->hdr.lpData = (LPSTR)c->pcm;
     c->hdr.dwBufferLength = n;
-    waveOutPrepareHeader(c->wo, &c->hdr, sizeof c->hdr);
-    waveOutWrite(c->wo, &c->hdr, sizeof c->hdr);
+    rt_lag("snd prepare before");
+    if (waveOutPrepareHeader(wave_devs[c->dev].wo, &c->hdr, sizeof c->hdr) != MMSYSERR_NOERROR) {
+        stop(c);
+        c->playing = 1;
+        return;
+    }
+    c->prepared = 1;
+    rt_lag("snd write before");
+    waveOutWrite(wave_devs[c->dev].wo, &c->hdr, sizeof c->hdr);
+    rt_lag("snd write after");
 }
 
 static void run_callback(Chan *c, const uint8_t cmd[8]) {
@@ -152,6 +193,7 @@ static void t_SndNewChannel(uint32_t op) {
         if (!chans[i].chan) { c = &chans[i]; break; }
     if (!c) { ret_w((uint16_t)-205); return; }
     memset(c, 0, sizeof *c);
+    c->dev = -1;
     uint32_t ch = RD32(chanp);
     if (!ch) {
         ch = mm_new_ptr(1060);
@@ -178,11 +220,12 @@ static void t_SndDisposeChannel(uint32_t op) {
 
 static void t_SndPlay(uint32_t op) {
     (void)op;
+    rt_lag("SndPlay begin");
     int async = pop_bool();
     uint32_t snd = pop_l(), ch = pop_l();
     uint32_t len = mm_handle_size(snd);
     const uint8_t *d = mem + deref(snd);
-    Chan tmp = {0}, *c = ch ? chan_of(ch) : &tmp;
+    Chan tmp = {.dev = -1}, *c = ch ? chan_of(ch) : &tmp;
     if (!c) { ret_w((uint16_t)-205); return; }
     start(c, d, len);
     if (!async || !ch) {
@@ -192,6 +235,7 @@ static void t_SndPlay(uint32_t op) {
         }
         stop(c);
     }
+    rt_lag("SndPlay end");
     ret_w(0);
 }
 
