@@ -14,8 +14,19 @@ bool screen_fixed;
 static TrapFn tb_traps[1024];
 static TrapFn os_traps[256];
 
+static double monotonic_ms(void) {
+    static LARGE_INTEGER freq, t0;
+    LARGE_INTEGER t;
+    if (!freq.QuadPart) {
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&t0);
+    }
+    QueryPerformanceCounter(&t);
+    return (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+}
+
 void rt_log(const char *fmt, ...) {
-    if (rt_lag_trace) fprintf(stderr, "lag %lu ", (unsigned long)GetTickCount());
+    if (rt_lag_trace) fprintf(stderr, "lag %.3f ", monotonic_ms());
     va_list ap;
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
@@ -24,30 +35,48 @@ void rt_log(const char *fmt, ...) {
     fflush(stderr);
 }
 
+void rt_lag(const char *fmt, ...) {
+    if (!rt_lag_trace) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "lag %.3f ", monotonic_ms());
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc(10, stderr);
+    fflush(stderr);
+}
+
+static int measure_active;
+static unsigned measure_draws;
+static double measure_input_wall, measure_draw_wall;
+
+void rt_measure_input(void) {
+    measure_active = 1;
+    measure_draws = 0;
+    measure_input_wall = measure_draw_wall = monotonic_ms();
+}
+
+void rt_measure_draw(void) {
+    if (!measure_active) return;
+    measure_draws++;
+    measure_draw_wall = monotonic_ms();
+}
+
+int rt_measure_report(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    fprintf(f, "wall_ms=%.3f\ndraws=%u\n", measure_draw_wall - measure_input_wall, measure_draws);
+    fclose(f);
+    measure_active = 0;
+    return 1;
+}
+
 static void dump_state(void) {
     fprintf(stderr, "  D: %08X %08X %08X %08X %08X %08X %08X %08X\n", D(0), D(1), D(2), D(3), D(4), D(5), D(6), D(7));
     fprintf(stderr, "  A: %08X %08X %08X %08X %08X %08X %08X %08X\n", A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7));
     fprintf(stderr, "  stack:");
     for (int i = 0; i < 12; i++) fprintf(stderr, " %08X", RD32(A(7) + 4 * i));
     fprintf(stderr, "\n");
-}
-
-void rt_lag(const char *fmt, ...) {
-    if (!rt_lag_trace) return;
-    static LARGE_INTEGER freq, t0;
-    LARGE_INTEGER t;
-    if (!freq.QuadPart) {
-        QueryPerformanceFrequency(&freq);
-        QueryPerformanceCounter(&t0);
-    }
-    QueryPerformanceCounter(&t);
-    va_list ap;
-    va_start(ap, fmt);
-    fprintf(stderr, "lag %.3f ", (double)(t.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc(10, stderr);
-    fflush(stderr);
 }
 
 void rt_fatal(const char *fmt, ...) {

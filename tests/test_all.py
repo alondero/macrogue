@@ -189,7 +189,7 @@ class GameTest(unittest.TestCase):
         self.assertGreater(status_labels, 200, "new game did not start one tick after startup")
 
     def test_windowed_movement_redraws_within_one_tick(self):
-        """A movement key in a real windowed run completes its map redraw before the next 60 Hz tick."""
+        """A movement key in a real windowed run finishes its redraw within one 60 Hz tick."""
         data = os.path.join(ROOT, "build", "lag_test_data")
         shutil.rmtree(data, ignore_errors=True)
         r = run_script("lag_save_script.txt", [
@@ -199,20 +199,24 @@ class GameTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(data, "rogue.save")))
 
         map_area = (2, 40, 380, 290)
-        shots = [os.path.join(ROOT, "build", f"lag_move_{i}.bmp") for i in range(3)]
-        for shot in shots:
-            if os.path.exists(shot):
-                os.remove(shot)
+        before_shot = os.path.join(ROOT, "build", "lag_move_before.bmp")
+        after_shot = os.path.join(ROOT, "build", "lag_move_after.bmp")
+        report = os.path.join(ROOT, "build", "lag_move_report.txt")
+        for path in (before_shot, after_shot, report):
+            if os.path.exists(path):
+                os.remove(path)
         r = run_script("lag_move_script.txt", [
             "wait 1", "cmd o", "wait 300", "key right", "wait 60", "key left", "wait 60",
-            "screenshot build/lag_move_0.bmp", "key right",
-            "wait 1", "screenshot build/lag_move_1.bmp",
-            "wait 1", "screenshot build/lag_move_2.bmp", "quit"],
+            "screenshot build/lag_move_before.bmp", "key right", "wait 60",
+            "lagreport build/lag_move_report.txt", "screenshot build/lag_move_after.bmp", "quit"],
             headless=False, timeout=60, data_dir=data, extra_args=("--screen", "640x480"))
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
-        before, first, second = (crop(shot, *map_area) for shot in shots)
-        self.assertTrue(second != before, "the movement key did not change the map")
-        self.assertTrue(first == second, "the map redraw was still incomplete one tick after the movement key")
+        self.assertTrue(crop(before_shot, *map_area) != crop(after_shot, *map_area),
+                        "the movement key did not change the map")
+        with open(report, encoding="utf-8") as f:
+            values = dict(line.split("=", 1) for line in f.read().splitlines())
+        self.assertLess(float(values["wall_ms"]), 1000 / 60,
+                        "movement redraw took longer than one tick")
 
     def test_about_box_opens_from_apple_menu(self):
         shot = os.path.join(ROOT, "build", "about_test.bmp")

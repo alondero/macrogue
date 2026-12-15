@@ -134,6 +134,66 @@ static void test_dialog_icon_item_is_drawn(void) {
     TRAP(0xA983);
 }
 
+
+static DrawCtx surface_test_ctx(Surface s, Rect clip, uint32_t fg, uint32_t bk) {
+    DrawCtx c;
+    memset(&c, 0, sizeof c);
+    c.s = s;
+    c.fg = fg;
+    c.bk = bk;
+    hr_init(&c.clip);
+    hr_from_rect(&c.clip, clip);
+    return c;
+}
+
+static void test_copymask_1bit_uses_port_colors(void) {
+    uint32_t bits = sys_alloc(16), pixels = sys_alloc(8 * 4);
+    WR8(bits, 0x80);
+    WR8(bits + 1, 0xFF);
+    Surface src = {bits, 1, 1, mkrect(0, 0, 1, 8), 0};
+    Surface mask = {bits + 1, 1, 1, mkrect(0, 0, 1, 8), 0};
+    Surface dsts = {pixels, 8 * 4, 32, mkrect(0, 0, 1, 8), 0};
+    DrawCtx c = surface_test_ctx(dsts, mkrect(0, 0, 1, 8), 0x112233, 0x445566);
+    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 1, 8), mkrect(0, 0, 1, 8));
+    CHECK(surf_get_rgb(&dsts, 0, 0) == 0x112233);
+    CHECK(surf_get_rgb(&dsts, 1, 0) == 0x445566);
+    ctx_free(&c);
+}
+
+static void test_copymask_fast_path_does_not_write_outside_destination(void) {
+    uint32_t block = sys_alloc(1024);
+    memset(mem + block, 0xAA, 1024);
+    uint32_t base = block + 512;
+    Surface dsts = {base, 4 * 4, 32, mkrect(0, 0, 4, 4), 0};
+    uint32_t bits = sys_alloc(32);
+    memset(mem + bits, 0x11, 8);
+    memset(mem + bits + 8, 0xFF, 4);
+    Surface src = {bits, 2, 4, mkrect(0, 0, 4, 4), 0};
+    Surface mask = {bits + 8, 1, 1, mkrect(0, 0, 4, 4), 0};
+    DrawCtx c = surface_test_ctx(dsts, mkrect(-10, -10, 10, 10), 0, 0);
+    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 4, 4), mkrect(0, -2, 4, 2));
+    int guard_changed = 0;
+    for (uint32_t a = block; a < base; a++)
+        if (mem[a] != 0xAA) guard_changed = 1;
+    CHECK(!guard_changed);
+    ctx_free(&c);
+}
+
+static void test_copymask_fast_path_respects_source_and_mask_widths(void) {
+    uint32_t bits = sys_alloc(32), pixels = sys_alloc(4 * 4);
+    memset(mem + bits, 0xFF, 16);
+    memset(mem + pixels, 0xAA, 16);
+    Surface src = {bits, 2, 4, mkrect(0, 0, 4, 1), 0};
+    Surface mask = {bits + 8, 1, 1, mkrect(0, 0, 4, 1), 0};
+    Surface dsts = {pixels, 4 * 4, 32, mkrect(0, 0, 4, 4), 0};
+    DrawCtx c = surface_test_ctx(dsts, mkrect(0, 0, 4, 4), 0, 0);
+    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 4, 4), mkrect(0, 0, 4, 4));
+    CHECK(surf_get_rgb(&dsts, 1, 0) == 0xAAAAAA);
+    CHECK(surf_get_rgb(&dsts, 2, 0) == 0xAAAAAA);
+    CHECK(surf_get_rgb(&dsts, 3, 0) == 0xAAAAAA);
+    ctx_free(&c);
+}
+
 /* ---- window manager: native windows -------------------------------------------------------- */
 static uint32_t new_cwindow(Rect bounds, const char *title, int proc, int goaway) {
     uint32_t t = sys_alloc(256), r = sys_alloc(8);
@@ -208,6 +268,24 @@ static void test_window_draws_past_screen_edge(void) {
     paint_port_rect(w);
     CHECK(wm_content_pixel(w, 150, 50) == 0x000000);
     dispose_window(w);
+}
+
+static void test_clipped_cicn_fast_path_matches_unclipped_pixels(void) {
+    uint32_t full = new_cwindow(mkrect(60, 40, 160, 140), "Icon Full", 4, 0);
+    uint32_t clipped = new_cwindow(mkrect(200, 200, 300, 300), "Icon Clipped", 4, 0);
+    uint32_t icon = qd_get_cicn(30);
+    CHECK(icon != 0);
+    paint_port_rect(full);
+    qd_plot_cicn(icon, mkrect(0, 0, 32, 32));
+    paint_port_rect(clipped);
+    qd_plot_cicn(icon, mkrect(-8, -8, 24, 24));
+    int same = 1;
+    for (int y = 0; y < 24; y++)
+        for (int x = 0; x < 24; x++)
+            if (wm_content_pixel(clipped, x, y) != wm_content_pixel(full, x + 8, y + 8)) same = 0;
+    CHECK(same);
+    dispose_window(clipped);
+    dispose_window(full);
 }
 
 /* The native close button arrives as a mouse-down that FindWindow reports as the go-away box. */
@@ -445,8 +523,12 @@ static const struct { const char *name; TestFn fn; } tests[] = {
     {"strs_pool_is_loaded", test_strs_pool_is_loaded},
     {"modal_dialog_click_hits_button", test_modal_dialog_click_hits_button},
     {"dialog_icon_item_is_drawn", test_dialog_icon_item_is_drawn},
+    {"copymask_1bit_uses_port_colors", test_copymask_1bit_uses_port_colors},
+    {"copymask_fast_path_does_not_write_outside_destination", test_copymask_fast_path_does_not_write_outside_destination},
+    {"copymask_fast_path_respects_source_and_mask_widths", test_copymask_fast_path_respects_source_and_mask_widths},
     {"covered_window_keeps_its_pixels", test_covered_window_keeps_its_pixels},
     {"window_draws_past_screen_edge", test_window_draws_past_screen_edge},
+    {"clipped_cicn_fast_path_matches_unclipped_pixels", test_clipped_cicn_fast_path_matches_unclipped_pixels},
     {"native_close_reaches_track_go_away", test_native_close_reaches_track_go_away},
     {"native_resize_reaches_grow_window", test_native_resize_reaches_grow_window},
     {"native_menu_reaches_menu_select", test_native_menu_reaches_menu_select},

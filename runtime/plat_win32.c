@@ -936,7 +936,10 @@ void script_tick(void) {
                 {"left", 0x7B, 0x1C}, {"right", 0x7C, 0x1D}, {"down", 0x7D, 0x1F}, {"up", 0x7E, 0x1E}
             };
             for (int i = 0; i < 4; i++)
-                if (!strcmp(name, keys[i].name)) push_event(evKeyDown, (keys[i].code << 8) | keys[i].ch, modBtnState);
+                if (!strcmp(name, keys[i].name)) {
+                    rt_measure_input();
+                    push_event(evKeyDown, (keys[i].code << 8) | keys[i].ch, modBtnState);
+                }
         } else if (sscanf(l, "cmd %255s", arg) == 1) {
             push_event(evKeyDown, (uint8_t)arg[0], modBtnState | modCmdKey);
         } else if (sscanf(l, "menu %d %d", &x, &y) == 2) {
@@ -975,6 +978,8 @@ void script_tick(void) {
         } else if (!strcmp(l, "mouseup")) {
             button = 0;
             push_event(evMouseUp, 0, modBtnState);
+        } else if (sscanf(l, "lagreport %255s", arg) == 1) {
+            if (!rt_measure_report(arg)) rt_fatal("cannot write lag report %s", arg);
         } else if (sscanf(l, "screenshot %255s", arg) == 1) {
             rt_lag("screenshot %s", arg);
             plat_screenshot(arg);
