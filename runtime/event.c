@@ -171,11 +171,20 @@ static int mouse_up_queued(void) {
     return 0;
 }
 
+static int quit_event_queued(void) {
+    drain_host();
+    for (int i = 0; i < neq; i++) {
+        if (eq[i].what == evMouseDown && (eq[i].part == inGoAway || eq[i].part == inMenuBar)) return 1;
+        if (eq[i].what == evKeyDown && (eq[i].modifiers & modCmdKey) && (eq[i].message & 0xFF) == 'q') return 1;
+    }
+    return 0;
+}
+
 static void t_Button(uint32_t op) {
     (void)op;
     plat_pump(0);
     idle(1);
-    ret_bool(plat_button());
+    ret_bool(plat_button() || quit_event_queued());
 }
 static void t_StillDown(uint32_t op) {
     (void)op;

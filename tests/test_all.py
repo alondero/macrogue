@@ -237,6 +237,25 @@ class GameTest(unittest.TestCase):
         dialog_panel = pixel_counts(shot, 40, 85, 290, 165).get(0xFFFFFF, 0)
         self.assertGreater(dialog_panel, 15000, "'Do you really want to quit?' dialog missing")
 
+    def test_quitting_without_saving_quit_or_close_finishes_exit(self):
+        for n, action in enumerate(("close Mac Rogue", "cmd q")):
+            with self.subTest(action=action):
+                data = os.path.join(ROOT, "build", f"quit_test_data_{n}")
+                shutil.rmtree(data, ignore_errors=True)
+                lines = NEW_GAME + [
+                    "type s", "wait 120", "cmd q",
+                    "waitdialog 259 86",
+                    "click 115 145",
+                    "waitdialog 270 116",
+                    "click 267 190",
+                    "waitdialog 474 267 3600",
+                    "click 382 298",
+                    "waitpixel 140 148 0000d4", "waitpixel 175 148 0000d4",
+                    "waitpixel 210 148 0000d4", "waitpixel 260 146 0000d4", action, "wait 30"]
+                r = run_script(f"quit_without_save_script_{n}.txt", lines, data_dir=data)
+                self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+                self.assertNotIn("script: finished", r.stderr, "the score screen did not finish quitting")
+
     def test_map_window_can_grow_across_a_large_desktop(self):
         shot = os.path.join(ROOT, "build", "big_map.bmp")
         if os.path.exists(shot):

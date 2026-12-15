@@ -856,7 +856,23 @@ int plat_file_dialog(int save, const char *prompt, const char *defname, char *ou
 /* ---- input scripts -------------------------------------------------------------------------- */
 static int script_n, script_pos;
 static double script_wait_until;
+static int script_wait_line = -1;
+static double script_wait_deadline;
 bool script_exit_when_done;
+
+static int script_wait_timed_out(int timeout) {
+    int line_index = script_pos - 1;
+    if (script_wait_line != line_index) {
+        script_wait_line = line_index;
+        script_wait_deadline = now_ms() + timeout * 1000.0 / 60.0;
+    }
+    if (now_ms() >= script_wait_deadline) return 1;
+    script_pos--;
+    script_wait_until = now_ms() + 1000.0 / 60.0;
+    return 0;
+}
+
+static void script_wait_done(void) { script_wait_line = -1; }
 
 void script_load(const char *path) {
     FILE *f = fopen(path, "r");
@@ -864,6 +880,7 @@ void script_load(const char *path) {
     for (int i = 0; i < script_n; i++) free(script_lines[i]);
     script_n = script_pos = 0;
     script_wait_until = 0;
+    script_wait_line = -1;
     char line[512];
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -960,6 +977,34 @@ void script_tick(void) {
             uint32_t w = script_window(title);
             Rect c = wm_content_global(w);
             plat_post_mouse_down((Point){c.top, c.left}, w, inGrow, ((uint32_t)atoi(hs + 1) << 16) | (uint16_t)atoi(ws + 1));
+        } else if (!strncmp(l, "waitdialog ", 11)) {
+            int wantw = 0, wanth = 0, timeout = 600;
+            int fields = sscanf(l, "waitdialog %d %d %d", &wantw, &wanth, &timeout);
+            if (fields < 2) rt_fatal("bad script line: %s", l);
+            uint32_t front = wm_front();
+            int actualw = 0, actualh = 0;
+            if (front) {
+                Rect r = wm_content_global(front);
+                actualw = r.right - r.left;
+                actualh = r.bottom - r.top;
+            }
+            if (!front || !dialog_is(front) || actualw != wantw || actualh != wanth) {
+                if (script_wait_timed_out(timeout))
+                    rt_fatal("script: timed out waiting for dialog %dx%d: front is %dx%d", wantw, wanth, actualw, actualh);
+            } else {
+                script_wait_done();
+            }
+        } else if (!strncmp(l, "waitpixel ", 10)) {
+            unsigned want = 0;
+            int timeout = 600, fields = sscanf(l, "waitpixel %d %d %x %d", &x, &y, &want, &timeout);
+            if (fields < 3) rt_fatal("bad script line: %s", l);
+            uint32_t actual = wm_screen_pixel(x, y) & 0xFFFFFF;
+            if (actual != (want & 0xFFFFFF)) {
+                if (script_wait_timed_out(timeout))
+                    rt_fatal("script: timed out waiting for pixel %d %d: got %06X", x, y, actual);
+            } else {
+                script_wait_done();
+            }
         } else if (sscanf(l, "click %d %d", &x, &y) == 2) {
             mouse.h = (int16_t)x;
             mouse.v = (int16_t)y;
