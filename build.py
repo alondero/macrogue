@@ -30,7 +30,7 @@ def find_gcc():
     sys.exit("gcc (MinGW-w64) not found: set CC or add it to PATH")
 
 
-COMMON = ["-std=gnu11", "-O1", "-g", "-fno-strict-aliasing", "-I", RUNTIME, "-I", GEN]
+COMMON = ["-std=gnu11", "-O3", "-g", "-fno-strict-aliasing", "-I", RUNTIME, "-I", GEN]
 RUNTIME_FLAGS = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-Wno-sign-compare", "-Wno-format-truncation", "-Werror"]
 GEN_FLAGS = ["-w"]
 LIBS = ["-lgdi32", "-lcomdlg32", "-lwinmm", "-luser32", "-Wl,--stack,67108864"]

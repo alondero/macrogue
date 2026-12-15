@@ -197,6 +197,11 @@ static uint32_t choose_main(void) {
 
 uint32_t wm_main_window(void) { return main_win; }
 
+void wm_note_draw(uint32_t port) {
+    WinInfo *wi = info(port);
+    if (wi && wi->host) plat_win_dirty(wi->host);
+}
+
 static void host_sync(void) {
     if (plat_headless) return;
     uint32_t f = wm_front();

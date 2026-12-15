@@ -24,6 +24,11 @@ const char *trap_name(unsigned op);
 
 /* ---- diagnostics ------------------------------------------------------------ */
 extern int rt_trace_traps;
+extern int rt_lag_trace;
+void rt_lag(const char *fmt, ...);
+void rt_measure_input(void);
+void rt_measure_draw(void);
+int rt_measure_report(const char *path);
 void rt_fatal(const char *fmt, ...);
 void rt_log(const char *fmt, ...);
 void rt_warn_once(const char *key, const char *fmt, ...);
@@ -250,6 +255,7 @@ void plat_win_set_frame(int id, Rect content, uint32_t pixels, int width, int he
 void plat_win_show(int id, int show, int activate);
 void plat_win_activate(int id);
 void plat_win_enable(int id, int enable);
+void plat_win_dirty(int id);
 void plat_win_set_main(int id);
 /* native resize started from the Mac grow box; returns 0 if the size did not change */
 int plat_win_track_grow(int id, int *width, int *height);
@@ -262,6 +268,7 @@ void wm_host_moved(uint32_t w, int h, int v);
 void wm_host_activated(uint32_t w);
 uint32_t wm_find_by_title(const char *title);
 uint32_t wm_screen_pixel(int h, int v);
+void wm_note_draw(uint32_t port);
 
 /* Menu Manager data for the native menu bar */
 typedef struct { int enabled, separator, checked, key; } MenuItemState;

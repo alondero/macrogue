@@ -476,6 +476,7 @@ void ctx_from_port(DrawCtx *c, uint32_t port) {
     hr_free(&t);
     c->fg = port_fg(port);
     c->bk = port_bk(port);
+    wm_note_draw(port);
 }
 
 void ctx_screen(DrawCtx *c, const HRgn *clip) {
@@ -488,7 +489,10 @@ void ctx_screen(DrawCtx *c, const HRgn *clip) {
     c->bk = 0xFFFFFF;
 }
 
-void ctx_free(DrawCtx *c) { hr_free(&c->clip); }
+void ctx_free(DrawCtx *c) {
+    rt_measure_draw();
+    hr_free(&c->clip);
+}
 
 void ctx_fill(DrawCtx *c, const HRgn *shape, const Pat *p, int mode) {
     HRgn r;
@@ -697,11 +701,49 @@ void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect 
     hr_init(&area);
     hr_from_rect(&area, dr);
     hr_op(&area, &area, &dst->clip, HR_SECT);
+    hr_sect_rect(&area, dst->s.bounds);
+
+    uint32_t lut[256];
+    int fast = dst->s.depth == 32 && sw == dw && sh == dh && src->depth <= 8;
+    if (fast) {
+        int n = 1 << src->depth;
+        for (int i = 0; i < n; i++) lut[i] = src->depth == 1 ? (i ? dst->fg : dst->bk) : raw_to_rgb(src, i);
+    }
+    int fast4 = fast && src->depth == 4 && mask && mask->depth == 1 &&
+                sr.left >= src->bounds.left && sr.right <= src->bounds.right &&
+                sr.top >= src->bounds.top && sr.bottom <= src->bounds.bottom &&
+                mask->bounds.left + sw <= mask->bounds.right && mask->bounds.top + sh <= mask->bounds.bottom;
+
     for (int y = area.top; y < area.bottom; y++) {
         const int16_t *xs;
         int n = hr_row(&area, y, &xs);
         int sy = sr.top + (y - dr.top) * sh / dh;
-        for (int i = 0; i + 1 < n; i += 2)
+        for (int i = 0; i + 1 < n; i += 2) {
+            if (fast4) {
+                int x0 = xs[i], x1 = xs[i + 1];
+                int sx0 = sr.left + x0 - dr.left - src->bounds.left;
+                int syrel = sy - src->bounds.top;
+                int mx0 = x0 - dr.left;
+                int myrel = sy - sr.top;
+                if (syrel >= 0 && syrel < src->bounds.bottom - src->bounds.top && myrel >= 0 && myrel < mask->bounds.bottom - mask->bounds.top) {
+                    uint8_t *srow = mem + px_addr(src, 0, syrel);
+                    const uint8_t *mrow = mem + px_addr(mask, 0, myrel);
+                    uint8_t *drow = mem + px_addr(&dst->s, x0 - dst->s.bounds.left, y - dst->s.bounds.top);
+                    int sx = sx0, mx = mx0;
+                    for (int x = x0; x < x1; x++, sx++, mx++) {
+                        uint32_t mb = mrow[(uint32_t)mx >> 3];
+                        if (!(mb & (0x80 >> (mx & 7)))) { drow += 4; continue; }
+                        uint32_t sb = srow[(uint32_t)sx >> 1];
+                        uint32_t rgb = lut[(sx & 1) ? (sb & 15) : (sb >> 4)];
+                        drow[0] = (uint8_t)(rgb >> 24);
+                        drow[1] = (uint8_t)(rgb >> 16);
+                        drow[2] = (uint8_t)(rgb >> 8);
+                        drow[3] = (uint8_t)rgb;
+                        drow += 4;
+                    }
+                    continue;
+                }
+            }
             for (int x = xs[i]; x < xs[i + 1]; x++) {
                 int sx = sr.left + (x - dr.left) * sw / dw;
                 if (mask) {
@@ -710,10 +752,18 @@ void draw_mask_bits(DrawCtx *dst, const Surface *src, const Surface *mask, Rect 
                     if (!surf_get_raw(mask, mx - mask->bounds.left, my - mask->bounds.top)) continue;
                 }
                 if (!surf_inside(src, sx, sy)) continue;
+                if (fast) {
+                    if (!surf_inside(&dst->s, x, y)) continue;
+                    uint32_t raw = surf_get_raw(src, sx - src->bounds.left, sy - src->bounds.top);
+                    int px = x - dst->s.bounds.left, py = y - dst->s.bounds.top;
+                    PX_WR32(px_addr(&dst->s, px, py), lut[raw]);
+                    continue;
+                }
                 uint32_t raw = surf_get_raw(src, sx - src->bounds.left, sy - src->bounds.top);
                 if (src->depth == 1) ctx_put_bit(dst, x, y, (int)raw, 0);
                 else ctx_put_rgb(dst, x, y, raw_to_rgb(src, raw), 0);
             }
+        }
     }
     hr_free(&area);
 }
@@ -746,8 +796,54 @@ static uint32_t make_cicn(const uint8_t *d, uint32_t len) {
     return h;
 }
 
+
+static int mac_rgn_as_rect(uint32_t rgnh, Rect *out) {
+    uint32_t p = deref(rgnh);
+    if (!p || RD16(p) != 10) return 0;
+    *out = rd_rect(p + 2);
+    return 1;
+}
+
+static int simple_port_clip(uint32_t port, Rect *out) {
+    Rect vis, clip;
+    if (!mac_rgn_as_rect(RD32(port + PORT_VIS), &vis) || !mac_rgn_as_rect(RD32(port + PORT_CLIP), &clip)) return 0;
+    *out = rect_sect(rect_sect(port_rect(port), vis), clip);
+    return 1;
+}
+
+static void plot_cicn_fast(Surface *dstsurf, const Surface *src, const Surface *mask, Rect sr, Rect dr, Rect clip) {
+    Rect area = rect_sect(rect_sect(dr, clip), dstsurf->bounds);
+    uint32_t lut[16];
+    for (int i = 0; i < 16; i++) lut[i] = raw_to_rgb(src, i);
+    for (int y = area.top; y < area.bottom; y++) {
+        int sy = sr.top + y - dr.top;
+        int syrel = sy - src->bounds.top;
+        int myrel = sy - sr.top;
+        const uint8_t *srow = mem + px_addr(src, 0, syrel);
+        const uint8_t *mrow = mem + px_addr(mask, 0, myrel);
+        int x0 = area.left, x1 = area.right;
+        int sx0 = sr.left + x0 - dr.left - src->bounds.left;
+        int mx0 = x0 - dr.left;
+        uint8_t *drow = mem + px_addr(dstsurf, x0 - dstsurf->bounds.left, y - dstsurf->bounds.top);
+        int sx = sx0, mx = mx0;
+        for (int x = x0; x < x1; x++, sx++, mx++) {
+            if (mrow[(uint32_t)mx >> 3] & (0x80 >> (mx & 7))) {
+                uint32_t sb = srow[(uint32_t)sx >> 1];
+                uint32_t rgb = lut[(sx & 1) ? (sb & 15) : (sb >> 4)];
+                drow[0] = (uint8_t)(rgb >> 24);
+                drow[1] = (uint8_t)(rgb >> 16);
+                drow[2] = (uint8_t)(rgb >> 8);
+                drow[3] = (uint8_t)rgb;
+            }
+            drow += 4;
+        }
+    }
+}
+
 void qd_plot_cicn(uint32_t h, Rect dst) {
-    uint32_t p = deref(h);
+    uint32_t p0 = deref(h);
+    rt_lag("PlotCIcon depth=%d rb=%d", p0 ? RD16(p0 + 32) : -1, p0 ? RD16(p0 + 4) & 0x3FFF : -1);
+    uint32_t p = p0;
     if (!p) return;
     Surface pix, mask;
     pix.base = deref(RD32(p + 78));
@@ -760,8 +856,21 @@ void qd_plot_cicn(uint32_t h, Rect dst) {
     mask.bounds = rd_rect(p + 56);
     mask.depth = 1;
     mask.ctab = 0;
+    uint32_t port = qd_port();
+    Rect clip;
+    int sw = pix.bounds.right - pix.bounds.left, sh = pix.bounds.bottom - pix.bounds.top;
+    Surface ds = port_surface(port);
+    if (pix.depth == 4 && mask.depth == 1 && mask.rowBytes > 0 && ds.depth == 32 &&
+        dst.right - dst.left == sw && dst.bottom - dst.top == sh &&
+        simple_port_clip(port, &clip) &&
+        mask.bounds.left + sw <= mask.bounds.right && mask.bounds.top + sh <= mask.bounds.bottom) {
+        plot_cicn_fast(&ds, &pix, &mask, pix.bounds, dst, clip);
+        wm_note_draw(port);
+        rt_measure_draw();
+        return;
+    }
     DrawCtx c;
-    ctx_from_port(&c, qd_port());
+    ctx_from_port(&c, port);
     draw_mask_bits(&c, &pix, mask.rowBytes ? &mask : NULL, pix.bounds, dst);
     ctx_free(&c);
 }

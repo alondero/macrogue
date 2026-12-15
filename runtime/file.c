@@ -46,7 +46,7 @@ static int16_t vref_for_dir(const char *dir) {
     for (int i = 0; i < ndirs; i++)
         if (!_stricmp(dirs[i], dir)) return (int16_t)(-100 - i);
     if (ndirs >= MAXDIRS) return -1;
-    strncpy(dirs[ndirs], dir, MAX_PATH - 1);
+    snprintf(dirs[ndirs], MAX_PATH, "%s", dir);
     return (int16_t)(-100 - ndirs++);
 }
 
