@@ -522,18 +522,15 @@ static void test_main_window_without_close_box_ignores_close(void) {
 #endif
 
 static uint32_t native_client_pixel(HWND h, int x, int y) {
-    RECT wr;
-    GetWindowRect(h, &wr);
-    POINT co = {0, 0};
-    ClientToScreen(h, &co);
-    int width = wr.right - wr.left, height = wr.bottom - wr.top;
+    RECT cr;
+    GetClientRect(h, &cr);
     HDC screen = GetDC(NULL);
     HDC dc = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateCompatibleBitmap(screen, width, height);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, cr.right, cr.bottom);
     HBITMAP old = (HBITMAP)SelectObject(dc, bmp);
     uint32_t rgb = 0;
-    if (PrintWindow(h, dc, PW_RENDERFULLCONTENT) || PrintWindow(h, dc, 0)) {
-        COLORREF c = GetPixel(dc, x + co.x - wr.left, y + co.y - wr.top);
+    if (SendMessageW(h, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT) == 0) {
+        COLORREF c = GetPixel(dc, x, y);
         rgb = ((uint32_t)GetRValue(c) << 16) | ((uint32_t)GetGValue(c) << 8) | GetBValue(c);
     }
     SelectObject(dc, old);
@@ -567,7 +564,9 @@ static void test_sdl_resize_gutter_is_not_stretched_pixels(void) {
     plat_present();
     GetClientRect(h, &after);
     CHECK(after.right >= before.right + 10);
-    CHECK(native_client_pixel(h, before.right + 5, before.bottom / 2) == 0xF0F0F0);
+    int gutter = native_client_pixel(h, before.right + 5, before.bottom / 2);
+    if (gutter != 0xF0F0F0) fprintf(stderr, "resize gutter was %06X\n", gutter);
+    CHECK(gutter == 0xF0F0F0);
     plat_win_destroy(id);
     use_native_windows(0);
 }

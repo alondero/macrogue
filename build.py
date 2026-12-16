@@ -118,7 +118,7 @@ def build(clean=False, extra_objs=(), exe=EXE, main_src=None, source=ARCHIVE, rs
     from main import generate
     generate(RSRC, GEN)
 
-    headers = [os.path.join(RUNTIME, f) for f in os.listdir(RUNTIME) if f.endswith(".h")]
+    headers = [os.path.join(RUNTIME, f) for f in os.listdir(RUNTIME) if f.endswith((".h", ".inc"))]
     headers += [os.path.join(GEN, f) for f in os.listdir(GEN) if f.endswith(".h")]
     jobs = []
     for f in sorted(os.listdir(RUNTIME)):
