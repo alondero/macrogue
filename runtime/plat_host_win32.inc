@@ -18,6 +18,7 @@
 bool plat_headless;
 static int scale = 2;
 static POINT desk;
+static RECT work_area;
 static LARGE_INTEGER freq, t0;
 static double virtual_ms;
 static double boot_ms;
@@ -293,7 +294,6 @@ static void apply_title(HostWin *hw) {
 
 /* Move and size the native window so its client area covers the Mac content, allowing for the
  * frame, the menu bar (which may wrap) and a scaled position that is off by less than a pixel. */
-#if HOST_BACKEND_SDL
 static void place(HostWin *hw) {
     if (!hw->hwnd || IsIconic(hw->hwnd) || hw->pw <= 0 || hw->ph <= 0) return;
     RECT want = {desk.x + hw->content.left * scale, desk.y + hw->content.top * scale, 0, 0};
@@ -309,37 +309,12 @@ static void place(HostWin *hw) {
         return;
     syncing++;
     if (IsZoomed(hw->hwnd)) ShowWindow(hw->hwnd, SW_SHOWNOACTIVATE);
+#if HOST_BACKEND_SDL
     SDL_SetWindowSize(hw->window, ww, wh);
     GetClientRect(hw->hwnd, &cr);
     int dw = ww - cr.right, dh = wh - cr.bottom;
     if (dw || dh) SDL_SetWindowSize(hw->window, ww + dw, wh + dh);
-    o = (POINT){0, 0};
-    ClientToScreen(hw->hwnd, &o);
-    int dx = want.left - o.x, dy = want.top - o.y;
-    if (dx || dy) {
-        RECT now;
-        GetWindowRect(hw->hwnd, &now);
-        SDL_SetWindowPosition(hw->window, now.left + dx, now.top + dy);
-    }
-    syncing--;
-}
-
 #else
-static void place(HostWin *hw) {
-    if (!hw->hwnd || IsIconic(hw->hwnd)) return;
-    RECT want = {desk.x + hw->content.left * scale, desk.y + hw->content.top * scale, 0, 0};
-    want.right = want.left + hw->pw * scale;
-    want.bottom = want.top + hw->ph * scale;
-    int ww = want.right - want.left, wh = want.bottom - want.top;
-    RECT cr;
-    POINT o = {0, 0};
-    GetClientRect(hw->hwnd, &cr);
-    ClientToScreen(hw->hwnd, &o);
-    if (abs(o.x - want.left) < scale && abs(o.y - want.top) < scale && abs(cr.right - ww) < scale &&
-        abs(cr.bottom - wh) < scale)
-        return;
-    syncing++;
-    if (IsZoomed(hw->hwnd)) ShowWindow(hw->hwnd, SW_SHOWNOACTIVATE);
     RECT wr = want;
     AdjustWindowRectEx(&wr, (DWORD)GetWindowLongW(hw->hwnd, GWL_STYLE), GetMenu(hw->hwnd) != NULL,
                        (DWORD)GetWindowLongW(hw->hwnd, GWL_EXSTYLE));
@@ -347,16 +322,40 @@ static void place(HostWin *hw) {
     GetClientRect(hw->hwnd, &cr);
     o = (POINT){0, 0};
     ClientToScreen(hw->hwnd, &o);
-    int dx = want.left - o.x, dy = want.top - o.y, dw = ww - cr.right, dh = wh - cr.bottom;
-    if (dx || dy || dw || dh) {
+    int rdx = want.left - o.x, rdy = want.top - o.y, dw = ww - cr.right, dh = wh - cr.bottom;
+    if (rdx || rdy || dw || dh) {
         RECT now;
         GetWindowRect(hw->hwnd, &now);
-        SetWindowPos(hw->hwnd, NULL, now.left + dx, now.top + dy, now.right - now.left + dw, now.bottom - now.top + dh,
+        SetWindowPos(hw->hwnd, NULL, now.left + rdx, now.top + rdy, now.right - now.left + dw, now.bottom - now.top + dh,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    syncing--;
-}
 #endif
+    /* Move the outer window (keeping its size) so its client area lands on the Mac content's
+     * desktop position, with the native frame and menu bar kept inside the work area. */
+    o = (POINT){0, 0};
+    ClientToScreen(hw->hwnd, &o);
+    int dx = want.left - o.x, dy = want.top - o.y;
+    RECT now;
+    GetWindowRect(hw->hwnd, &now);
+    int left = now.left + dx, top = now.top + dy;
+    if (!plat_headless) {
+        if (left < work_area.left) left = work_area.left;
+        if (top < work_area.top) top = work_area.top;
+    }
+    if (left != now.left || top != now.top)
+        SetWindowPos(hw->hwnd, NULL, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    syncing--;
+    if (left != now.left + dx || top != now.top + dy) {
+        /* The native frame was kept on the desktop, so move the Mac window with its client area. */
+        POINT np = {0, 0};
+        ClientToScreen(hw->hwnd, &np);
+        int h = floor_div(np.x - desk.x, scale), v = floor_div(np.y - desk.y, scale);
+        if (h != hw->content.left || v != hw->content.top) {
+            hw->content = rect_offset(hw->content, h - hw->content.left, v - hw->content.top);
+            wm_host_moved(hw->macw, h, v);
+        }
+    }
+}
 
 /* The close button, Alt+F4 and the window menu's Close follow the Mac close box. */
 static void sync_close_box(HostWin *hw) {
@@ -892,6 +891,7 @@ static void choose_screen_size(void) {
     if (!plat_headless) {
         RECT wa;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        work_area = wa;
         desk.x = wa.left;
         desk.y = wa.top;
         if (!screen_fixed) {
@@ -1127,18 +1127,29 @@ static void dump_windows(const char *path) {
             strncat(menu, item, sizeof menu - strlen(menu) - 1);
         }
         DWORD st = (DWORD)GetWindowLongW(hw->hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongW(hw->hwnd, GWL_EXSTYLE);
-        RECT cr;
+        RECT cr, wr;
+        POINT cp = {0, 0};
         GetClientRect(hw->hwnd, &cr);
-        #if HOST_BACKEND_SDL
-        fprintf(f, "backend=sdl2|title=%s|visible=%d|enabled=%d|owner=%s|menu=%s|caption=%d|sizable=%d|toolwindow=%d|client=%ldx%ld|mac=%dx%d\n",
+        GetWindowRect(hw->hwnd, &wr);
+        ClientToScreen(hw->hwnd, &cp);
+        int bar_top = 0, bar_bottom = 0;
+        MENUBARINFO mbi;
+        memset(&mbi, 0, sizeof mbi);
+        mbi.cbSize = sizeof mbi;
+        if (GetMenuBarInfo(hw->hwnd, OBJID_MENU, 0, &mbi)) {
+            bar_top = mbi.rcBar.top;
+            bar_bottom = mbi.rcBar.bottom;
+        }
+#if HOST_BACKEND_SDL
+        fprintf(f, "backend=sdl2|title=%s|visible=%d|enabled=%d|owner=%s|menu=%s|caption=%d|sizable=%d|toolwindow=%d|client=%ldx%ld|mac=%dx%d|rect=%ld,%ld,%ld,%ld|clientpos=%ld,%ld|bar=%d,%d|work=%ld,%ld,%ld,%ld\n",
                 title, IsWindowVisible(hw->hwnd) ? 1 : 0, IsWindowEnabled(hw->hwnd) ? 1 : 0, owner, menu,
                 (st & WS_CAPTION) == WS_CAPTION, (st & WS_THICKFRAME) != 0, (ex & WS_EX_TOOLWINDOW) != 0, cr.right, cr.bottom,
-                hw->pw, hw->ph);
+                hw->pw, hw->ph, wr.left, wr.top, wr.right, wr.bottom, cp.x, cp.y, bar_top, bar_bottom, work_area.left, work_area.top, work_area.right, work_area.bottom);
 #else
-        fprintf(f, "backend=win32|title=%s|visible=%d|enabled=%d|owner=%s|menu=%s|caption=%d|sizable=%d|toolwindow=%d|client=%ldx%ld|mac=%dx%d\n",
+        fprintf(f, "backend=win32|title=%s|visible=%d|enabled=%d|owner=%s|menu=%s|caption=%d|sizable=%d|toolwindow=%d|client=%ldx%ld|mac=%dx%d|rect=%ld,%ld,%ld,%ld|clientpos=%ld,%ld|bar=%d,%d|work=%ld,%ld,%ld,%ld\n",
                 title, IsWindowVisible(hw->hwnd) ? 1 : 0, IsWindowEnabled(hw->hwnd) ? 1 : 0, owner, menu,
                 (st & WS_CAPTION) == WS_CAPTION, (st & WS_THICKFRAME) != 0, (ex & WS_EX_TOOLWINDOW) != 0, cr.right, cr.bottom,
-                hw->pw, hw->ph);
+                hw->pw, hw->ph, wr.left, wr.top, wr.right, wr.bottom, cp.x, cp.y, bar_top, bar_bottom, work_area.left, work_area.top, work_area.right, work_area.bottom);
 #endif
     }
     fclose(f);

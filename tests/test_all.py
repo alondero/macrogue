@@ -377,12 +377,28 @@ class GameTest(unittest.TestCase):
         self.assertTrue(os.path.exists(shot))
 
     def test_windowed_game_uses_native_windows_and_menu_bar(self):
+        startup_dump = os.path.join(ROOT, "build", "startup_windows.txt")
         dump = os.path.join(ROOT, "build", "windows.txt")
-        if os.path.exists(dump):
-            os.remove(dump)
-        r = run_script("native_script.txt", NEW_GAME + ["dumpwindows build/windows.txt", "quit"], headless=False,
-                       timeout=120)
+        for path in (startup_dump, dump):
+            if os.path.exists(path):
+                os.remove(path)
+        lines = ["wait 5", "dumpwindows build/startup_windows.txt"] + NEW_GAME + [
+            "dumpwindows build/windows.txt", "quit"]
+        r = run_script("native_script.txt", lines, headless=False, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        for path in (startup_dump, dump):
+            for window in read_window_dump(path):
+                if window["visible"] != "1":
+                    continue
+                left, top, _, _ = (int(v) for v in window["rect"].split(","))
+                work_left, work_top, _, work_bottom = (int(v) for v in window["work"].split(","))
+                self.assertGreaterEqual(left, work_left, f"{window['title']} frame extends left of the desktop")
+                self.assertGreaterEqual(top, work_top, f"{window['title']} frame extends above the desktop")
+                if window["menu"]:
+                    bar_top, bar_bottom = (int(v) for v in window["bar"].split(","))
+                    self.assertGreater(bar_bottom, bar_top, f"{window['title']} menu bar has no height")
+                    self.assertGreaterEqual(bar_top, work_top, f"{window['title']} menu bar is off screen")
+                    self.assertLessEqual(bar_bottom, work_bottom, f"{window['title']} menu bar is off screen")
         shown = {w["title"]: w for w in read_window_dump(dump) if w["visible"] == "1"}
         game = shown["Mac Rogue"]
         self.assertEqual(game.get("backend"), "sdl2")
