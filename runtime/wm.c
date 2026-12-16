@@ -2,6 +2,7 @@
  * show them. Each Mac window is a native window with a native frame, so the Mac frames, the
  * desktop and window dragging are left to Windows; native actions reach the game as clicks. */
 #include "wm.h"
+#include "ui_theme.h"
 
 typedef struct {
     uint32_t w;
@@ -155,6 +156,7 @@ uint32_t wm_screen_pixel(int h, int v) {
 
 static void fill_white(WinInfo *wi, const HRgn *global) {
     Rect c = wm_content_global(wi->w);
+    uint32_t bg = dialog_is(wi->w) ? UI_DIALOG_BG : UI_WINDOW_BG;
     for (int y = global->top; y < global->bottom; y++) {
         const int16_t *xs;
         int n = hr_row(global, y, &xs), py = y - c.top;
@@ -162,7 +164,7 @@ static void fill_white(WinInfo *wi, const HRgn *global) {
         for (int i = 0; i + 1 < n; i += 2)
             for (int x = xs[i]; x < xs[i + 1]; x++) {
                 int px = x - c.left;
-                if (px >= 0 && px < wi->bw) PX_WR32(wi->buf + (uint32_t)(py * wi->bw + px) * 4, 0xFFFFFF);
+                if (px >= 0 && px < wi->bw) PX_WR32(wi->buf + (uint32_t)(py * wi->bw + px) * 4, bg);
             }
     }
 }

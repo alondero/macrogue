@@ -56,6 +56,11 @@ def pixel_counts(path, left, top, right, bottom):
     return counts
 
 
+def pixel_at(path, x, y):
+    """One pixel (as 0xRRGGBB) of a 24-bit bottom-up screenshot."""
+    return pixel_counts(path, x, y, x + 1, y + 1).popitem()[0]
+
+
 def crop(path, left, top, right, bottom):
     """The pixels of a screen rectangle, row by row, for comparing screenshots."""
     w, h, px = read_bmp(path)
@@ -234,7 +239,7 @@ class GameTest(unittest.TestCase):
         r = run_script("close_script.txt", NEW_GAME + ["close Mac Rogue", "wait 120", "screenshot build/close_test.bmp",
                                                        "quit"])
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
-        dialog_panel = pixel_counts(shot, 40, 85, 290, 165).get(0xFFFFFF, 0)
+        dialog_panel = pixel_counts(shot, 40, 85, 290, 165).get(0xF0F0F0, 0)
         self.assertGreater(dialog_panel, 15000, "'Do you really want to quit?' dialog missing")
 
     def test_quitting_without_saving_quit_or_close_finishes_exit(self):
@@ -314,6 +319,18 @@ class GameTest(unittest.TestCase):
         self.assertTrue(dragged not in (start, picked), "dragging onto 16 x 16 did not pick it")
         self.assertTrue(escaped == dragged, "Escape on the open list changed the size")
 
+    def test_options_dialog_uses_a_platform_style_control_theme(self):
+        """Dialogs use the neutral desktop control theme rather than the Macintosh black-and-white one."""
+        shot = os.path.join(ROOT, "build", "options_theme.bmp")
+        if os.path.exists(shot):
+            os.remove(shot)
+        r = run_script("options_theme_script.txt", ["wait 1200", "menu 2 4", "wait 60",
+                                                    "screenshot build/options_theme.bmp", "quit"])
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        self.assertEqual(pixel_at(shot, 30, 60), 0xF0F0F0, "dialog background is not the desktop face colour")
+        self.assertEqual(pixel_at(shot, 240, 342), 0xE1E1E1, "push-button face is not the desktop button colour")
+        self.assertEqual(pixel_at(shot, 480, 292), 0xE1E1E1, "pop-up button face is not the desktop button colour")
+
     def test_game_opens_no_console_window(self):
         with open(EXE, "rb") as f:
             pe = f.read(4096)
@@ -368,10 +385,14 @@ class GameTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         shown = {w["title"]: w for w in read_window_dump(dump) if w["visible"] == "1"}
         game = shown["Mac Rogue"]
+        self.assertEqual(game.get("backend"), "sdl2")
         self.assertEqual(game["menu"].replace("&", ""), "File,Commands,Objects,Help")
         self.assertEqual((game["owner"], game["caption"], game["sizable"]), ("", "1", "1"))
         for panel in ("Status", "Message Window", "Moves"):
             self.assertEqual((shown[panel]["owner"], shown[panel]["menu"]), ("Mac Rogue", ""), panel)
+        for window in shown.values():
+            macw, mach = (int(v) for v in window["mac"].split("x"))
+            self.assertEqual(window["client"], f"{macw * 2}x{mach * 2}", window["title"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 /* Dialog Manager: DLOG/DITL dialogs driven by ModalDialog. */
 #include "wm.h"
+#include "ui_theme.h"
 
 #define D_ITEMS 156
 #define D_TEXTH 160
@@ -94,9 +95,8 @@ void text_box(DrawCtx *c, Rect r, const uint8_t *s, int n, int font, int size, i
 
 /* ---- drawing ---------------------------------------------------------------------------- */
 static void erase_rect(uint32_t w, DrawCtx *c, Rect r) {
-    Pat bk = port_bk_pat(w);
-    ctx_fill_rect(c, r, &bk, 8);
-    pat_free(&bk);
+    (void)w;
+    ctx_solid_rect(c, r, UI_DIALOG_BG);
 }
 
 /* Colour icons for icon items, built once per resource ID like GetCIcon would. */
@@ -140,7 +140,8 @@ static void draw_item(uint32_t d, int i) {
         int n = handle_text(h, txt, sizeof txt);
         Rect f = mkrect(r.top - 3, r.left - 3, r.bottom + 3, r.right + 3);
         erase_rect(d, &c, f);
-        ctx_frame_rect(&c, f, 1, 1, 0);
+        ctx_solid_rect(&c, f, UI_FIELD_BG);
+        ctx_frame_rect(&c, f, 1, 1, UI_FIELD_EDGE);
         DrawCtx inner;
         ctx_from_port(&inner, d);
         hr_sect_rect(&inner.clip, r);
