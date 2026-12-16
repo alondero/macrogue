@@ -408,42 +408,6 @@ static int ensure_texture(HostWin *hw) {
     return 1;
 }
 
-#else
-#endif
-
-static void paint_capture(HostWin *hw, HDC dc) {
-    RECT cr;
-    GetClientRect(hw->hwnd, &cr);
-    HBRUSH bg = CreateSolidBrush(RGB(240, 240, 240));
-    FillRect(dc, &cr, bg);
-    DeleteObject(bg);
-    if (!hw->pixels || hw->pw <= 0 || hw->ph <= 0) return;
-    int n = hw->pw * hw->ph;
-    if (n > hw->conv_cap) {
-        free(hw->conv);
-        hw->conv = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)n);
-        if (!hw->conv) {
-            hw->conv_cap = 0;
-            return;
-        }
-        hw->conv_cap = n;
-    }
-    const uint8_t *src = mem + hw->pixels;
-    for (int i = 0; i < n; i++, src += 4)
-        hw->conv[i] = ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
-    BITMAPINFO bi;
-    memset(&bi, 0, sizeof bi);
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = hw->pw;
-    bi.bmiHeader.biHeight = -hw->ph;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    StretchDIBits(dc, 0, 0, hw->pw * scale, hw->ph * scale, 0, 0, hw->pw, hw->ph, hw->conv, &bi,
-                  DIB_RGB_COLORS, SRCCOPY);
-}
-
-#if HOST_BACKEND_SDL
 static void blit(HostWin *hw) {
     sync_renderer_output(hw);
     if (!hw->renderer || !hw->pixels || hw->pw <= 0 || hw->ph <= 0 || !ensure_texture(hw)) return;
@@ -815,9 +779,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_ERASEBKGND:
         return 1;
-    case WM_PRINTCLIENT:
-        if (hw && (lp & PRF_CLIENT)) paint_capture(hw, (HDC)wp);
-        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         BeginPaint(h, &ps);
@@ -1014,6 +975,21 @@ void plat_present(void) {
 void plat_win_dirty(int id) {
     HostWin *hw = host(id);
     if (hw) hw->dirty = 1;
+}
+
+int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb) {
+#if HOST_BACKEND_SDL
+    HostWin *hw = host(id);
+    if (!hw || !hw->renderer || !rgb || x < 0 || y < 0) return 0;
+    uint32_t px = 0;
+    SDL_Rect r = {x, y, 1, 1};
+    if (SDL_RenderReadPixels(hw->renderer, &r, SDL_PIXELFORMAT_ARGB8888, &px, 4) != 0) return 0;
+    *rgb = px & 0xFFFFFFu;
+    return 1;
+#else
+    (void)id; (void)x; (void)y; (void)rgb;
+    return 0;
+#endif
 }
 
 void plat_maybe_present(void) {
