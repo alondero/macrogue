@@ -21,3 +21,6 @@ CLAUDE.local.md
 .devin/mcp_config.local.json
 bash.exe.stackdump
 *.stackdump
+
+# Runtime library copied next to locally built executables
+SDL2.dll

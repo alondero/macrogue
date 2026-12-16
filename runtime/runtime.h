@@ -256,6 +256,7 @@ void plat_win_show(int id, int show, int activate);
 void plat_win_activate(int id);
 void plat_win_enable(int id, int enable);
 void plat_win_dirty(int id);
+int plat_win_read_pixel(int id, int x, int y, uint32_t *rgb);
 void plat_win_set_main(int id);
 /* native resize started from the Mac grow box; returns 0 if the size did not change */
 int plat_win_track_grow(int id, int *width, int *height);

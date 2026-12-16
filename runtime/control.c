@@ -1,5 +1,6 @@
 /* Control Manager: push buttons, check boxes, radio buttons, scroll bars. */
 #include "wm.h"
+#include "ui_theme.h"
 
 #define C_NEXT 0
 #define C_OWNER 4
@@ -46,11 +47,11 @@ static Rect thumb_rect(uint32_t c) {
 }
 
 static void draw_arrow(DrawCtx *c, Rect b, int dir, int hil, int active) {
-    ctx_solid_rect(c, b, hil ? 0 : 0xFFFFFF);
-    ctx_frame_rect(c, b, 1, 1, 0);
+    ctx_solid_rect(c, b, hil ? UI_BUTTON_FACE_DOWN : UI_BUTTON_FACE);
+    ctx_frame_rect(c, b, 1, 1, hil ? UI_BUTTON_EDGE_DOWN : UI_BUTTON_EDGE);
     if (!active) return;
     int cx = (b.left + b.right) / 2, cy = (b.top + b.bottom) / 2;
-    uint32_t col = hil ? 0xFFFFFF : 0;
+    uint32_t col = hil ? UI_BUTTON_EDGE_DOWN : UI_TEXT;
     for (int i = 0; i < 5; i++) {
         switch (dir) {
         case 0: ctx_solid_rect(c, mkrect(cy - 3 + i, cx - i, cy - 2 + i, cx + i + 1), col); break;
@@ -60,6 +61,8 @@ static void draw_arrow(DrawCtx *c, Rect b, int dir, int hil, int active) {
         }
     }
 }
+
+static uint32_t control_bg(uint32_t w) { return dialog_is(w) ? UI_DIALOG_BG : port_bk(w); }
 
 static void draw_control(uint32_t c, int hilite_part) {
     uint32_t p = cp(c);
@@ -75,40 +78,44 @@ static void draw_control(uint32_t c, int hilite_part) {
     int font = (ctl_proc(c) & 8) ? (int16_t)RD16(w + PORT_TXFONT) : 0;
     int size = (ctl_proc(c) & 8) ? (int16_t)RD16(w + PORT_TXSIZE) : 12;
     int tw = text_width(font, size, 0, (const uint8_t *)title, (int)strlen(title));
-    uint32_t textcol = inactive ? 0x888888 : 0;
+    uint32_t textcol = inactive ? UI_TEXT_DISABLED : UI_TEXT;
     int kind = ctl_kind(c);
     if (kind == 0) {
         int pressed = hil == inButton || hilite_part == inButton;
         Pat solid = pat_solid_black();
         uint32_t fg = d.fg;
-        d.fg = pressed ? 0 : 0xFFFFFF;
-        ctx_round_rect(&d, r, 16, 16, &solid, 8, 0, 1);
-        d.fg = 0;
-        ctx_round_rect(&d, r, 16, 16, &solid, 8, 1, 1);
-        d.fg = pressed ? 0xFFFFFF : textcol;
+        d.fg = pressed ? UI_BUTTON_FACE_DOWN : UI_BUTTON_FACE;
+        ctx_round_rect(&d, r, 7, 7, &solid, 8, 0, 1);
+        d.fg = pressed ? UI_BUTTON_EDGE_DOWN : UI_BUTTON_EDGE;
+        ctx_round_rect(&d, r, 7, 7, &solid, 8, 1, 1);
+        d.fg = textcol;
         ctx_draw_text(&d, (r.left + r.right - tw) / 2, (r.top + r.bottom) / 2 + 4, (const uint8_t *)title, (int)strlen(title), font, size, 0, 1);
         d.fg = fg;
     } else if (kind == 1 || kind == 2) {
         int cy = (r.top + r.bottom) / 2;
         Rect box = mkrect(cy - 6, r.left + 2, cy + 6, r.left + 14);
-        ctx_solid_rect(&d, r, port_bk(w));
+        ctx_solid_rect(&d, r, control_bg(w));
         Pat solid = pat_solid_black();
         uint32_t fg = d.fg;
         int pressed = hilite_part == inCheckBox || hil == inCheckBox;
+        uint32_t edge = inactive ? UI_TEXT_DISABLED : pressed ? UI_BUTTON_EDGE_DOWN : UI_CONTROL_EDGE;
         if (kind == 1) {
-            ctx_solid_rect(&d, box, 0xFFFFFF);
-            ctx_frame_rect(&d, box, pressed ? 2 : 1, pressed ? 2 : 1, inactive ? 0x888888 : 0);
+            ctx_solid_rect(&d, box, UI_FIELD_BG);
+            ctx_frame_rect(&d, box, 1, 1, edge);
             if (ctl_val(c, C_VALUE)) {
-                d.fg = 0;
-                ctx_line(&d, box.left, box.top, box.right - 1, box.bottom - 1, 1, 1, &solid, 8);
-                ctx_line(&d, box.right - 1, box.top, box.left, box.bottom - 1, 1, 1, &solid, 8);
+                d.fg = inactive ? UI_TEXT_DISABLED : UI_TEXT;
+                ctx_line(&d, box.left + 2, box.top + 5, box.left + 5, box.bottom - 3, 2, 2, &solid, 8);
+                ctx_line(&d, box.left + 5, box.bottom - 3, box.right - 2, box.top + 2, 2, 2, &solid, 8);
             }
         } else {
-            d.fg = 0xFFFFFF;
+            d.fg = UI_FIELD_BG;
             ctx_oval(&d, box, &solid, 8, 0, 1);
-            d.fg = inactive ? 0x888888 : 0;
-            ctx_oval(&d, box, &solid, 8, 1, pressed ? 2 : 1);
-            if (ctl_val(c, C_VALUE)) ctx_oval(&d, mkrect(box.top + 3, box.left + 3, box.bottom - 3, box.right - 3), &solid, 8, 0, 1);
+            d.fg = edge;
+            ctx_oval(&d, box, &solid, 8, 1, 1);
+            if (ctl_val(c, C_VALUE)) {
+                d.fg = inactive ? UI_TEXT_DISABLED : UI_TEXT;
+                ctx_oval(&d, mkrect(box.top + 4, box.left + 4, box.bottom - 4, box.right - 4), &solid, 8, 0, 1);
+            }
         }
         d.fg = textcol;
         ctx_draw_text(&d, r.left + 18, cy + 5, (const uint8_t *)title, (int)strlen(title), font, size, 0, 1);
@@ -119,13 +126,11 @@ static void draw_control(uint32_t c, int hilite_part) {
         menu_item_text(m, ctl_val(c, C_VALUE), t, sizeof t);
         int cy = (r.top + r.bottom) / 2;
         Rect box = mkrect(cy - 9, r.left, cy + 9, r.right - 1);
-        ctx_solid_rect(&d, mkrect(box.top, box.left, box.bottom + 1, box.right + 1), port_bk(w));
-        ctx_solid_rect(&d, box, hilite_part ? 0 : 0xFFFFFF);
-        ctx_frame_rect(&d, box, 1, 1, 0);
-        ctx_solid_rect(&d, mkrect(box.bottom, box.left + 2, box.bottom + 1, box.right + 1), 0);
-        ctx_solid_rect(&d, mkrect(box.top + 2, box.right, box.bottom + 1, box.right + 1), 0);
+        ctx_solid_rect(&d, mkrect(box.top, box.left, box.bottom + 1, box.right + 1), control_bg(w));
+        ctx_solid_rect(&d, box, hilite_part ? UI_BUTTON_FACE_DOWN : UI_BUTTON_FACE);
+        ctx_frame_rect(&d, box, 1, 1, hilite_part ? UI_BUTTON_EDGE_DOWN : UI_BUTTON_EDGE);
         uint32_t fg = d.fg;
-        d.fg = hilite_part ? 0xFFFFFF : textcol;
+        d.fg = textcol;
         ctx_draw_text(&d, box.left + 8, box.bottom - 5, (const uint8_t *)t, (int)strlen(t), font, size, 0, 1);
         for (int i = 0; i < 5; i++)
             ctx_solid_rect(&d, mkrect(cy - 2 + i, box.right - 16 + i, cy - 1 + i, box.right - 6 - i), d.fg);
@@ -133,7 +138,8 @@ static void draw_control(uint32_t c, int hilite_part) {
     } else {
         int vert = sb_vertical(r);
         int active = !inactive && ctl_val(c, C_MAX) > ctl_val(c, C_MIN);
-        ctx_frame_rect(&d, r, 1, 1, 0);
+        ctx_solid_rect(&d, r, UI_SCROLL_TRACK);
+        ctx_frame_rect(&d, r, 1, 1, UI_BUTTON_EDGE);
         Rect a1, a2, track;
         if (vert) {
             a1 = mkrect(r.top, r.left, r.top + 16, r.right);
@@ -144,21 +150,11 @@ static void draw_control(uint32_t c, int hilite_part) {
             a2 = mkrect(r.top, r.right - 16, r.bottom, r.right);
             track = mkrect(r.top + 1, r.left + 16, r.bottom - 1, r.right - 16);
         }
+        ctx_solid_rect(&d, track, UI_SCROLL_TRACK);
         if (active) {
-            Pat gray = pat_solid_black();
-            static const uint8_t g[8] = {0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22};
-            memcpy(gray.bits, g, 8);
-            uint32_t fg = d.fg, bk = d.bk;
-            d.fg = 0x555555;
-            d.bk = 0xFFFFFF;
-            ctx_fill_rect(&d, track, &gray, 8);
-            d.fg = fg;
-            d.bk = bk;
             Rect t = thumb_rect(c);
-            ctx_solid_rect(&d, t, 0xFFFFFF);
-            ctx_frame_rect(&d, t, 1, 1, 0);
-        } else {
-            ctx_solid_rect(&d, track, 0xFFFFFF);
+            ctx_solid_rect(&d, t, UI_SCROLL_THUMB);
+            ctx_frame_rect(&d, t, 1, 1, UI_BUTTON_EDGE);
         }
         draw_arrow(&d, a1, vert ? 0 : 2, hilite_part == inUpButton, active);
         draw_arrow(&d, a2, vert ? 1 : 3, hilite_part == inDownButton, active);
@@ -362,9 +358,7 @@ static void t_HideControl(uint32_t op) {
     uint32_t w = RD32(cp(c) + C_OWNER);
     DrawCtx d;
     ctx_from_port(&d, w);
-    Pat bk = port_bk_pat(w);
-    ctx_fill_rect(&d, ctl_rect(c), &bk, 8);
-    pat_free(&bk);
+    ctx_solid_rect(&d, ctl_rect(c), control_bg(w));
     ctx_free(&d);
 }
 static void t_HiliteControl(uint32_t op) {

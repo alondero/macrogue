@@ -358,10 +358,29 @@ static void use_native_windows(int on) {
     plat_init(!on, 1);
 }
 
+static const WCHAR *find_native_title;
+static HWND find_native_result;
+
+static BOOL CALLBACK enum_native_window(HWND h, LPARAM lp) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId()) return TRUE;
+    WCHAR title[256];
+    GetWindowTextW(h, title, 256);
+    if (!wcscmp(title, find_native_title)) {
+        find_native_result = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static HWND native_window(const char *title) {
     WCHAR w[256];
     MultiByteToWideChar(CP_ACP, 0, title, -1, w, 256);
-    return FindWindowW(L"MacRogueWindow", w);
+    find_native_title = w;
+    find_native_result = NULL;
+    EnumWindows(enum_native_window, 0);
+    return find_native_result;
 }
 
 static void typematic_key(HWND h, int vk, int ch, int repeat) {
@@ -498,6 +517,38 @@ static void test_main_window_without_close_box_ignores_close(void) {
     use_native_windows(0);
 }
 
+static void test_sdl_resize_gutter_is_not_stretched_pixels(void) {
+    use_native_windows(1);
+    enum { W = 200, H = 60 };
+    uint32_t buf = sys_alloc(W * H * 4);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            PX_WR32(buf + (uint32_t)(y * W + x) * 4, x == W - 1 ? 0xFF0000 : 0x00FF00);
+    int id = plat_win_create(0, 0, 1, "Resize Gutter");
+    CHECK(id != 0);
+    plat_win_set_frame(id, mkrect(20, 20, 20 + H, 20 + W), buf, W, H);
+    plat_win_show(id, 1, 1);
+    plat_present();
+    HWND h = native_window("Resize Gutter");
+    CHECK(h != NULL);
+    RECT before, after, wr;
+    GetClientRect(h, &before);
+    GetWindowRect(h, &wr);
+    SetWindowPos(h, NULL, 0, 0, wr.right - wr.left + 20, wr.bottom - wr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    plat_pump(0);
+    plat_flush_events();
+    plat_win_dirty(id);
+    plat_present();
+    GetClientRect(h, &after);
+    CHECK(after.right >= before.right + 10);
+    uint32_t gutter = 0;
+    CHECK(plat_win_read_pixel(id, before.right + 5, before.bottom / 2, &gutter));
+    if (gutter != 0xF0F0F0) fprintf(stderr, "resize gutter was %06X\n", gutter);
+    CHECK(gutter == 0xF0F0F0);
+    plat_win_destroy(id);
+    use_native_windows(0);
+}
+
 /* A main window with a Mac close box keeps a working close button, which asks the game. */
 static void test_main_window_close_asks_the_game(void) {
     use_native_windows(1);
@@ -538,6 +589,7 @@ static const struct { const char *name; TestFn fn; } tests[] = {
     {"autokey_repeats_do_not_accumulate_or_overtake_keyup", test_autokey_repeats_do_not_accumulate_or_overtake_keyup},
     {"unmapped_keyup_cancels_pending_autokey", test_unmapped_keyup_cancels_pending_autokey},
     {"menu_bar_prefers_a_closable_window", test_menu_bar_prefers_a_closable_window},
+    {"sdl_resize_gutter_is_not_stretched_pixels", test_sdl_resize_gutter_is_not_stretched_pixels},
     {"main_window_close_asks_the_game", test_main_window_close_asks_the_game},
     {"main_window_without_close_box_ignores_close", test_main_window_without_close_box_ignores_close},
 };
