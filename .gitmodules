@@ -1,0 +1,3 @@
+[submodule "centris"]
+	path = centris
+	url = https://github.com/alondero/centris.git

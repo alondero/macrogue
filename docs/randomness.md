@@ -84,7 +84,7 @@ Important consequences:
 On a real classic Mac, `TickCount` counted 60 Hz ticks since system boot. Its low 16 bits had
 1/60 s resolution and wrapped every ~18.2 minutes.
 
-In the Win32 runtime (`runtime/plat_win32.c`), `plat_ticks()` was computed from `now_ms()` where
+In the Win32 runtime (`centris/runtime/plat_host_win32.inc`), `plat_ticks()` was computed from `now_ms()` where
 `now_ms()` was only time elapsed since `plat_init()` captured QueryPerformanceCounter `t0`.
 `TickCount` therefore started at 0 on every launch. At the moment `f_02BF4C` read it, the value
 was only the few ticks spent booting the game — typically a tiny number such as `0x02` headless
@@ -108,8 +108,8 @@ Regression test: `tests/unit_main.c`, `test_tickcount_tracks_system_uptime`, ver
   A5-relative `0xEFFF90`, initialised to `1` in `DATA`. It is called from `f_036088` (About /
   credits picture drawing) for small random jitter, is never reseeded, and does not affect
   gameplay.
-- `runtime/qd.c` implements Toolbox `Random` (`0xA861`) as a Park–Miller LCG using
-  `LM_RndSeed`, initialised to `1` in `runtime/core.c`. No generated game segment contains a
+- `centris/runtime/qd.c` implements Toolbox `Random` (`0xA861`) as a Park–Miller LCG using
+  `LM_RndSeed`, initialised to `1` in `centris/runtime/core.c`. No generated game segment contains a
   call to `0xA861`.
 
 ## How the findings were verified

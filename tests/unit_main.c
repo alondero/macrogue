@@ -154,7 +154,7 @@ static void test_copymask_1bit_uses_port_colors(void) {
     Surface mask = {bits + 1, 1, 1, mkrect(0, 0, 1, 8), 0};
     Surface dsts = {pixels, 8 * 4, 32, mkrect(0, 0, 1, 8), 0};
     DrawCtx c = surface_test_ctx(dsts, mkrect(0, 0, 1, 8), 0x112233, 0x445566);
-    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 1, 8), mkrect(0, 0, 1, 8));
+    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 1, 8), mkrect(0, 0, 1, 8), mkrect(0, 0, 1, 8));
     CHECK(surf_get_rgb(&dsts, 0, 0) == 0x112233);
     CHECK(surf_get_rgb(&dsts, 1, 0) == 0x445566);
     ctx_free(&c);
@@ -171,7 +171,7 @@ static void test_copymask_fast_path_does_not_write_outside_destination(void) {
     Surface src = {bits, 2, 4, mkrect(0, 0, 4, 4), 0};
     Surface mask = {bits + 8, 1, 1, mkrect(0, 0, 4, 4), 0};
     DrawCtx c = surface_test_ctx(dsts, mkrect(-10, -10, 10, 10), 0, 0);
-    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 4, 4), mkrect(0, -2, 4, 2));
+    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 4, 4), mkrect(0, 0, 4, 4), mkrect(0, -2, 4, 2));
     int guard_changed = 0;
     for (uint32_t a = block; a < base; a++)
         if (mem[a] != 0xAA) guard_changed = 1;
@@ -187,7 +187,7 @@ static void test_copymask_fast_path_respects_source_and_mask_widths(void) {
     Surface mask = {bits + 8, 1, 1, mkrect(0, 0, 4, 1), 0};
     Surface dsts = {pixels, 4 * 4, 32, mkrect(0, 0, 4, 4), 0};
     DrawCtx c = surface_test_ctx(dsts, mkrect(0, 0, 4, 4), 0, 0);
-    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 4, 4), mkrect(0, 0, 4, 4));
+    draw_mask_bits(&c, &src, &mask, mkrect(0, 0, 4, 4), mkrect(0, 0, 4, 4), mkrect(0, 0, 4, 4));
     CHECK(surf_get_rgb(&dsts, 1, 0) == 0xAAAAAA);
     CHECK(surf_get_rgb(&dsts, 2, 0) == 0xAAAAAA);
     CHECK(surf_get_rgb(&dsts, 3, 0) == 0xAAAAAA);

@@ -1,162 +1,115 @@
-"""Test suite: decoder cross-check, runtime unit tests and headless game runs.
+"""Mac Rogue: headless and windowed runs of the real game, driven by scripts.
 
-    python -m unittest discover -s tests -v
+    python -m unittest discover -s tests -v            (everything, from the repository root)
 """
 import os
 import shutil
 import struct
 import subprocess
-import sys
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "recomp"))
+from centris.testing import (
+    Harness,
+    M68kRecompilerChecks,
+    crop,
+    pixel_at,
+    pixel_counts,
+    read_bmp,
+    read_window_dump,
+)
 
-import build  # noqa: E402
-
-RSRC = os.path.join(ROOT, "build", "MacRogue.rsrc")
-EXE = os.path.join(ROOT, "macrogue.exe")
-UNIT_EXE = os.path.join(ROOT, "build", "unit_tests.exe")
-SCRIPTS = os.path.join(ROOT, "tests", "scripts")
-
-
-def read_rsrc():
-    with open(RSRC, "rb") as f:
-        return f.read()
-
-
-TEST_DATA = os.path.join(ROOT, "build", "test_data")
-
-
-def run_game(script, timeout=60, headless=True, data_dir=TEST_DATA, extra_args=()):
-    args = [EXE, "--headless"] if headless else [EXE]
-    args += ["--script", script, "--data-dir", data_dir, *extra_args]
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=ROOT)
-
-
-def read_bmp(path):
-    with open(path, "rb") as f:
-        data = f.read()
-    off, w, h = struct.unpack_from("<I", data, 10)[0], *struct.unpack_from("<ii", data, 18)
-    return w, abs(h), data[off:]
-
-
-def pixel_counts(path, left, top, right, bottom):
-    """Colour histogram (as 0xRRGGBB) of a screen rectangle of a 24-bit bottom-up screenshot."""
-    w, h, px = read_bmp(path)
-    stride = (w * 3 + 3) & ~3
-    counts = {}
-    for y in range(top, bottom):
-        row = (h - 1 - y) * stride
-        for x in range(left, right):
-            b, g, r = px[row + x * 3:row + x * 3 + 3]
-            c = (r << 16) | (g << 8) | b
-            counts[c] = counts.get(c, 0) + 1
-    return counts
-
-
-def pixel_at(path, x, y):
-    """One pixel (as 0xRRGGBB) of a 24-bit bottom-up screenshot."""
-    return pixel_counts(path, x, y, x + 1, y + 1).popitem()[0]
-
-
-def crop(path, left, top, right, bottom):
-    """The pixels of a screen rectangle, row by row, for comparing screenshots."""
-    w, h, px = read_bmp(path)
-    stride = (w * 3 + 3) & ~3
-    return b"".join(px[(h - 1 - y) * stride + left * 3:(h - 1 - y) * stride + right * 3] for y in range(top, bottom))
-
+H = Harness(__file__)
+ROOT = H.root
+EXE = H.exe
+SCRIPTS = H.scripts
+TEST_DATA = H.test_data
+run_game = H.run_game
+run_script = H.run_script
 
 NEW_GAME = ["wait 1200", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 600"]
 
 
-def read_window_dump(path):
-    """The native windows listed by the script command dumpwindows, as dicts of their fields."""
-    with open(path, encoding="utf-8") as f:
-        return [dict(field.split("=", 1) for field in line.rstrip("\n").split("|")) for line in f if line.strip()]
+class RecompilerTest(M68kRecompilerChecks, unittest.TestCase):
+    """The recompiler's reading of the original 68000 code, plus the executable's trap list."""
 
+    H = H
 
-def run_script(name, lines, **kw):
-    path = os.path.join(ROOT, "build", name)
-    with open(path, "w") as f:
-        f.write("\n".join(lines) + "\n")
-    return run_game(path, **kw)
-
-
-class DecoderTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        build.ensure_rsrc()
+        super().setUpClass()
+        H.build()
 
-    def test_lengths_match_capstone(self):
-        import capstone
-        from analyze import Analysis
-        from program import Program
-        prog = Program(read_rsrc())
-        funcs = Analysis(prog).run()
-        md = capstone.Cs(capstone.CS_ARCH_M68K, capstone.CS_MODE_M68K_020 | capstone.CS_MODE_BIG_ENDIAN)
-        mismatches = []
-        checked = 0
-        for f in funcs.values():
-            for a, ins in f.insns.items():
-                if ins.op == "aline":
-                    continue
-                seg = prog.segment_at(a)
-                code = bytes(seg.data[a - seg.base:a - seg.base + 10])
-                dis = next(md.disasm(code, a), None)
-                if dis is None:
-                    continue
-                checked += 1
-                if dis.size != ins.length:
-                    mismatches.append(f"{a:06x}: ours {ins.length} capstone {dis.size} {dis.mnemonic} {dis.op_str}")
-        self.assertGreater(checked, 20000)
-        self.assertEqual(mismatches[:20], [])
+    def test_every_reachable_trap_is_implemented(self):
+        from centris.traps import trap_name
 
-    def test_all_code_decodes(self):
-        from analyze import Analysis
-        from program import Program
-        funcs = Analysis(Program(read_rsrc())).run()
-        errors = {hex(a): e for f in funcs.values() for a, e in f.errors.items()}
-        self.assertEqual(errors, {})
-
-
-class RuntimeUnitTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        build.build(exe=UNIT_EXE, main_src=os.path.join(ROOT, "tests", "unit_main.c"))
-
-    def test_unit_suite(self):
-        r = subprocess.run([UNIT_EXE], capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertRegex(r.stderr, r"\d+ checks, 0 failures", "the suite stopped before its summary")
+        from centris import survey
+        used = survey.trap_uses(self.funcs)
+        have = survey.implemented_traps(H.game)
+        missing = sorted(f"{t:04X} {trap_name(t)}" for t in used if survey.normalise(t) not in have)
+        self.assertGreater(len(used), 100)
+        self.assertEqual(missing, [])
+        # the sources and the built executable agree on what is registered
+        out = subprocess.run([EXE, "--list-traps"], check=False, capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual({int(x, 16) for x in out.split()}, have)
 
 
 class SourceTest(unittest.TestCase):
-    def test_missing_archive_explains_what_to_provide(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(SystemExit) as cm:
-                build.ensure_rsrc(source=os.path.join(tmp, "nope.sit"), out=os.path.join(tmp, "MacRogue.rsrc"))
-        self.assertIn("mac_rogue.image_.sit", str(cm.exception))
-        self.assertIn("--source", str(cm.exception))
+    """How the build explains and reuses the user's own copy of the original game."""
 
-    def test_rsrc_option_is_copied_without_the_archive(self):
+    def test_missing_archive_explains_what_to_provide(self):
+        import copy
         import tempfile
+
+        from centris import extract
+        game = copy.deepcopy(H.game)
+        game.source.archive = "mac_rogue.image_.sit"
         with tempfile.TemporaryDirectory() as tmp:
-            given = os.path.join(tmp, "given.rsrc")
-            with open(given, "wb") as f:
-                f.write(b"rsrc-bytes")
-            out = os.path.join(tmp, "out", "MacRogue.rsrc")
-            build.ensure_rsrc(source=os.path.join(tmp, "nope.sit"), rsrc_file=given, out=out)
-            with open(out, "rb") as f:
-                self.assertEqual(f.read(), b"rsrc-bytes")
+            game.dir = tmp
+            with self.assertRaises(extract.SourceError) as cm:
+                extract.resolve_source(game)
+        message = str(cm.exception)
+        self.assertIn("mac_rogue.image_.sit", message)
+        self.assertIn("game.local.toml", message)
+        self.assertIn("--source PATH", message)
+
+    def test_extracted_resource_fork_is_reused_without_the_archive(self):
+        import copy
+        import tempfile
+
+        from centris import extract
+        archive = os.path.join(ROOT, "mac_rogue.image_.sit")
+        if not os.path.exists(archive):
+            raise unittest.SkipTest("the original archive is not in the project folder")
+        game = copy.deepcopy(H.game)
+        with tempfile.TemporaryDirectory() as tmp:
+            game.dir = tmp
+            game.source.archive = archive
+            rsrc_path, _ = extract.ensure_inputs(game)
+            with open(rsrc_path, "rb") as f:
+                extracted = f.read()
+            game.source.archive = os.path.join(tmp, "missing.sit")
+            again, _ = extract.ensure_inputs(game)
+            with open(again, "rb") as f:
+                self.assertEqual(f.read(), extracted)
+
+
+class RuntimeUnitTest(unittest.TestCase):
+    """C tests of the runtime, linked with this game's recompiled code and resources."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = H.build_unit(os.path.join(ROOT, "tests", "unit_main.c"))
+
+    def test_unit_suite(self):
+        r = subprocess.run([self.exe], check=False, capture_output=True, text=True, timeout=60, cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        self.assertRegex(r.stderr, r"\d+ checks, 0 failures", "the suite stopped before its summary")
 
 
 class GameTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        build.build()
+        H.build()
 
     def test_reaches_event_loop_and_draws(self):
         shot = os.path.join(ROOT, "build", "smoke.bmp")
@@ -167,7 +120,7 @@ class GameTest(unittest.TestCase):
         self.assertTrue(os.path.exists(shot))
         w, h, px = read_bmp(shot)
         self.assertEqual((w, h), (640, 480))
-        self.assertGreater(len(set(px[i:i + 3] for i in range(0, len(px), 3 * 97))), 4)
+        self.assertGreater(len({px[i:i + 3] for i in range(0, len(px), 3 * 97)}), 4)
 
     def test_new_game_shows_status_and_messages(self):
         shot = os.path.join(ROOT, "build", "newgame.bmp")
@@ -187,7 +140,7 @@ class GameTest(unittest.TestCase):
         if os.path.exists(shot):
             os.remove(shot)
         r = run_script("intro_skip_script.txt", [
-            "wait 1", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 600",
+            "wait 60", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 600",
             "screenshot build/intro_skip.bmp", "quit"])
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         status_labels = pixel_counts(shot, 420, 160, 470, 300).get(0xDD0806, 0)
@@ -198,7 +151,7 @@ class GameTest(unittest.TestCase):
         data = os.path.join(ROOT, "build", "lag_test_data")
         shutil.rmtree(data, ignore_errors=True)
         r = run_script("lag_save_script.txt", [
-            "wait 1", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 300",
+            "wait 60", "cmd n", "wait 60", "click 226 164", "wait 60", "click 154 305", "wait 300",
             "cmd s", "wait 60", "quit"], data_dir=data)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         self.assertTrue(os.path.exists(os.path.join(data, "rogue.save")))
@@ -211,7 +164,8 @@ class GameTest(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
         r = run_script("lag_move_script.txt", [
-            "wait 1", "cmd o", "wait 300", "key right", "wait 60", "key left", "wait 60",
+            "wait 1", "cmd o", "wait 300", "resize Mac Rogue 400 272", "wait 30",
+            "key right", "wait 60", "key left", "wait 60",
             "screenshot build/lag_move_before.bmp", "key right", "wait 60",
             "lagreport build/lag_move_report.txt", "screenshot build/lag_move_after.bmp", "quit"],
             headless=False, timeout=60, data_dir=data, extra_args=("--screen", "640x480"))
@@ -250,11 +204,11 @@ class GameTest(unittest.TestCase):
                 lines = NEW_GAME + [
                     "type s", "wait 120", "cmd q",
                     "waitdialog 259 86",
-                    "click 115 145",
+                    "wait 5", "click 115 145",
                     "waitdialog 270 116",
-                    "click 267 190",
+                    "wait 5", "click 267 190",
                     "waitdialog 474 267 3600",
-                    "click 382 298",
+                    "wait 5", "click 382 298",
                     "waitpixel 140 148 0000d4", "waitpixel 175 148 0000d4",
                     "waitpixel 210 148 0000d4", "waitpixel 260 146 0000d4", action, "wait 30"]
                 r = run_script(f"quit_without_save_script_{n}.txt", lines, data_dir=data)
@@ -295,7 +249,9 @@ class GameTest(unittest.TestCase):
         the control: a click opens it for a second click, a click elsewhere or Escape picks
         nothing, a press dragged onto an item picks it, and it opens again each time."""
         control = (346, 288, 494, 305)
-        item_v = lambda n: 306 + 1 + (n - 1) * 16 + 8
+        def item_v(n):
+            return 306 + 1 + (n - 1) * 16 + 8
+
         shots = [os.path.join(ROOT, "build", f"popup_{i}.bmp") for i in range(5)]
         for s in shots:
             if os.path.exists(s):
@@ -337,19 +293,6 @@ class GameTest(unittest.TestCase):
         header = struct.unpack_from("<I", pe, 0x3C)[0]
         subsystem = struct.unpack_from("<H", pe, header + 0x5C)[0]
         self.assertEqual(subsystem, 2, "macrogue.exe is a console program (subsystem 3), not a Windows one (2)")
-
-    def test_every_reachable_trap_is_implemented(self):
-        from analyze import Analysis
-        from program import Program
-        from survey import trap_uses
-        from traps import trap_name
-        an = Analysis(Program(read_rsrc()))
-        used = trap_uses(an, an.run())
-        out = subprocess.run([EXE, "--list-traps"], capture_output=True, text=True, timeout=30).stdout
-        registered = {int(x, 16) for x in out.split()}
-        normal = lambda t: t if t & 0x0800 else 0xA000 | (t & 0xFF)  # noqa: E731
-        missing = sorted(f"{t:04X} {trap_name(t)}" for t in used if normal(t) not in registered)
-        self.assertEqual(missing, [])
 
     def test_saved_game_loads_in_a_new_session(self):
         data = os.path.join(ROOT, "build", "save_test_data")
