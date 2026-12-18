@@ -2,6 +2,4 @@
 # Buildmesh treats each non-comment line as a literal repository-root-relative
 # file or directory path (not a gitignore pattern); missing paths are skipped.
 mac_rogue.image_.sit
-.venv
-tools/unar
 CLAUDE.local.md

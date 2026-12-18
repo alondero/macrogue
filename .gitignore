@@ -7,15 +7,17 @@ build/
 macrogue.exe
 MacRogueData/
 
-# Downloaded third-party tool (fetched by tools/fetch_unar.py)
+# Legacy local cache; Centris now keeps its own copy inside the submodule
 tools/unar/
 
 # Local environment and tooling
 .venv/
 __pycache__/
 *.pyc
+.ruff_cache/
 .claude/
 CLAUDE.local.md
+game.local.toml
 .worktrees/
 .devin/hooks.v1.json
 .devin/mcp_config.local.json

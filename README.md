@@ -1,9 +1,12 @@
 # Mac Rogue for Windows (static recompilation)
 
-`macrogue.exe` is Mac Rogue 3.0 (a 1990s 68000 Macintosh game written in Aztec C) translated
-ahead of time into C and linked with a small reimplementation of the classic Mac OS Toolbox
-on top of Win32. No emulator runs at play time: every 68k function in the original
-application became a C function.
+`macrogue.exe` is Mac Rogue 3.0, a 1990s 68000 Macintosh game written in Aztec C, translated
+ahead of time into C and linked with a reimplementation of the classic Macintosh Toolbox. No
+emulator runs at play time: every 68000 function in the original application became a C function.
+
+The shared recompiler and runtime are [Centris](https://github.com/alondero/centris), included
+here as the `centris/` submodule. This repository keeps only the Mac Rogue-specific parts:
+`game.toml`, the small runtime hook in `hooks.c`, tests, research notes and this README.
 
 ## Playing
 
@@ -23,79 +26,108 @@ application became a C function.
 - The Command key is **Ctrl** (menus show `Ctrl+N`, and so on). Moving uses the usual Rogue keys
   (`h j k l y u b n`) or the Moves palette.
 - The title menu accepts input as soon as startup finishes; unlike the original Macintosh program,
-  startup does not wait for the intro music.
+  startup does not wait for the intro music. That is a byte patch in `game.toml`, not a source
+  patch in Centris.
 
 ## Bring your own game files
 
-This repository does not contain Mac Rogue. The game is not free software, so the build needs your own
-copy of the original Mac Rogue 3.0 files, which are not committed here. Expected input:
+This repository does not contain Mac Rogue. The game is not free software, so the build needs your
+own copy of the original Mac Rogue 3.0 files, which are not committed here. Expected input:
 
-- `mac_rogue.image_.sit`, the StuffIt archive of the 800K floppy, placed in the project folder (the default), or
-- any other archive containing the same DiskCopy image, passed with `--source PATH`, or
-- an already-extracted application resource fork (`MacRogue.rsrc`), passed with `--rsrc PATH`.
+- `mac_rogue.image_.sit`, the StuffIt archive of the 800K floppy, placed in the project folder (the default);
+- the same archive at another path, named in `game.local.toml`; or
+- an archive passed once to the build with `--source PATH`.
 
-Nothing from the game is stored in the repository: the build reads your copy, writes the generated C
-to `build/`, and embeds the resource fork in `macrogue.exe`. Do not commit or share those outputs.
+A `game.local.toml` overriding the archive path looks like this:
+
+```toml
+[source]
+archive = "D:/copies/mac_rogue.image_.sit"
+```
+
+`game.local.toml`, the archive, extracted resources, generated C, `macrogue.exe` and save data are
+git-ignored. Do not commit or share any of them. After the archive has been unpacked once, the
+extracted copy in `build/` is enough for later builds on the same machine.
 
 ## Building
 
-Needs Python 3.10+ and MinGW-w64 gcc (found on `PATH`, through `CC`, or at
-`C:\ProgramData\mingw64\mingw64\bin`).
+Needs Windows, Python 3.11 or later, MinGW-w64 gcc (found on `PATH`, through `CC`, or at
+`C:\ProgramData\mingw64\mingw64\bin`) and the MinGW-w64 SDL2 development files. Run these commands
+from PowerShell:
 
-    python -m venv .venv
-    .venv\Scripts\pip install -r requirements.txt
-    .venv\Scripts\python build.py            # add --clean to rebuild everything
-    .venv\Scripts\python build.py --source "D:\copies\Mac Rogue.sit"
+```powershell
+git submodule update --init --recursive
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m centris build .            # add --clean to rebuild everything
+.venv\Scripts\python -m centris build . --source "D:\copies\mac_rogue.image_.sit"
+```
+
+`requirements.txt` installs Centris in editable form from the submodule. Editable installation is
+intentional: the C runtime is compiled directly from `centris/runtime`, so that directory must stay
+in place. The build copies the SDL2 runtime library next to `macrogue.exe` automatically. If pip
+leaves `centris/centris.egg-info` behind, that is a disposable setuptools build byproduct, not a
+Centris change.
 
 The build:
 
-1. Unpacks the archive (StuffIt) with `unar` (downloaded to `tools/unar` on first use and
-   checked against a SHA-256), reads the DiskCopy 4.2 floppy image with `machfs` and saves the
-   application's resource fork as `build/MacRogue.rsrc`.
-2. Recompiles the `CODE` resources (`recomp/`) into `build/gen/*.c`: one C function per 68k function,
-   with `goto` for branches, and the Aztec C jump table, relocations and inline `switch` tables
-   resolved at build time.
-3. Compiles the generated code together with the Toolbox runtime (`runtime/`) and embeds the
-   resource fork in the executable.
+1. Unpacks the archive with The Unarchiver's `unar` (downloaded once into the Centris checkout and
+   checked against a SHA-256), reads the floppy image with `machfs`, and saves the application's
+   resource fork as `build/app.rsrc`.
+2. Recompiles the 68000 `CODE` resources into `build/gen/*.c`: one C function per original
+   function, with the Aztec C jump table, relocations and inline `switch` tables resolved at build
+   time.
+3. Compiles the generated code together with Centris's Toolbox runtime and `hooks.c`, and embeds
+   the resource fork in `macrogue.exe`.
 
-## Testing
+## Testing and lint
 
-    .venv\Scripts\python -m unittest discover -s tests -v
+```powershell
+.venv\Scripts\python -m unittest discover -s tests -p test_game.py -v
+.venv\Scripts\python -m ruff check .
+```
 
-- The decoder is cross-checked against capstone, and the test also checks that all reachable code decodes.
-- The runtime unit tests (`tests/unit_main.c`) cover regions, text drawing, dialogs and the string pool.
-- Headless game runs drive the real game with scripts (title screen, new game, About box, save and load),
-  plus a short windowed run and a check that every Toolbox trap the game can reach is implemented.
+The suite covers:
 
-Developer options: `--headless` (no window; virtual time runs as fast as possible),
-`--screen WxH` (a fixed Mac desktop size, for repeatable runs),
-`--script FILE` (commands: `wait TICKS`, `type TEXT`, `key return|escape`, `cmd X`, `click X Y`,
-`mousedown X Y`, `mousemove X Y`, `mouseup`, `menu MENUID ITEM`, `close TITLE`,
-`resize TITLE W H`, `dumpwindows FILE`, `screenshot FILE.bmp`, `quit`; `menu`, `close` and `resize`
-act as the native menu bar, close box and resize border do),
-`--trace-traps` / `--trace-all` (log Toolbox calls to stderr) and `--list-traps`.
-`tools/bmp2png.py` converts screenshots to PNG. `recomp/survey.py build/MacRogue.rsrc` lists the
-traps the code uses.
+- the 68000 decoder, cross-checked against Capstone, and decoding of all reachable code;
+- the set of Toolbox traps the game can reach, compared with the executable's own `--list-traps`;
+- C unit tests of the runtime, linked with this game's recompiled code and resources;
+- headless game runs driven by scripts (title screen, new game, About box, options, save and load,
+  quitting and large virtual desktops);
+- windowed runs covering native windows, the menu bar, resizing and redraw latency;
+- error handling for a missing original archive and reuse of the extracted resource fork.
+
+Useful debugging options accepted by the executable include `--headless` (no window; virtual time),
+`--screen WxH` (a fixed Mac desktop size), `--script FILE`, `--trace-traps` or `--trace-all` (log
+Toolbox calls), `--trace-lag` and `--list-traps`. Script commands are documented in Centris's
+`centris/docs/porting-guide.md`. `tools/bmp2png.py` converts screenshots to PNG.
+`python -m centris survey .` lists the Toolbox calls the original code uses.
 
 ## Git worktrees
 
 `.worktreeinclude` prepares worktrees created by Buildmesh and other worktree-aware agent tools.
 Buildmesh reads each non-comment line as a literal repository-root-relative file or directory path
 (not a gitignore pattern) and copies existing paths into each new worktree. Here that supplies the
-local game archive, the Python virtual environment, the cached `unar` tools and the local machine
-notes. Missing paths are skipped, so another machine can still provide or regenerate them manually.
+local game archive and local machine notes. Missing paths are skipped, so another machine can still
+provide them manually.
 
-Generated outputs (`build/`, `macrogue.exe`), save data and crash dumps are deliberately not copied.
-Buildmesh writes agent hook files such as `.devin/hooks.v1.json` into each worktree itself.
+The virtual environment is deliberately not copied: an editable Centris installation records the
+absolute path of its own checkout, so each worktree must create and install its own `.venv`.
+Generated outputs (`build/`, `macrogue.exe`), save data, the original archive and crash dumps are
+not committed.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `recomp/` | resource fork parser, 68k decoder, control-flow analysis, C emitter |
-| `runtime/cpu.h`, `core.c` | 68k register file, flags, memory map, trap dispatch |
-| `runtime/qd*.c` | QuickDraw: 1-bit to 32-bit drawing, regions, PICT, colour icons, bitmap fonts |
-| `runtime/wm.c`, `menu.c`, `control.c`, `dialog.c`, `te.c`, `list.c` | Window, Menu, Control, Dialog, TextEdit and List Managers |
-| `runtime/event.c`, `sound.c`, `file.c`, `sane.c`, `mm.c`, `rsrc.c`, `misc.c` | Events, Sound Manager (waveOut), File Manager, SANE floating point, memory and resources |
-| `runtime/plat_win32.c` | the window, input, timing, clipboard, file dialogs and test scripts |
+| `centris/` | Centris submodule: the generic static recompiler and Toolbox runtime |
+| `game.toml` | Mac Rogue's Centris configuration: names, source application, runtime settings and the intro-wait byte patch |
+| `hooks.c` | Game-specific runtime behaviour Centris cannot know: close/menu choices break mouse-wait loops |
+| `tests/test_game.py` | Recompiler checks, source-input checks, runtime unit-test driver and scripted game tests |
+| `tests/unit_main.c` | C unit tests linked against the runtime and this game's resources |
+| `tests/scripts/` | Hand-written scripts for driving the game manually |
 | `docs/` | Research notes: [randomness and seeding](docs/randomness.md), [dungeon/item/trap/monster generation](docs/dungeon-generation.md) |
+| `tools/bmp2png.py` | Screenshot conversion helper |
+
+Centris stays generic. Do not add Mac Rogue names, files or tests to the submodule; game-specific
+behaviour belongs in `game.toml` or `hooks.c`.

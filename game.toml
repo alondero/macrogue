@@ -1,0 +1,25 @@
+# Mac Rogue 3.0 (68000, Aztec C). Build with:  python -m centris build .
+[game]
+name = "Mac Rogue"
+exe = "macrogue"
+data_dir = "MacRogueData"
+default_save = "Rogue.save"
+
+[source]
+# Your own copy of the game: the StuffIt archive of the 800K floppy image.
+archive = "mac_rogue.image_.sit"
+app = "Mac Rogue 3.0:Mac Rogue"
+
+[runtime]
+scale = 2
+controls = "modern"
+backend = "sdl2"
+hooks = ["hooks.c"]
+init = "macrogue_init"
+
+# The original waits for the intro music before accepting input; skip that wait.
+[[m68k.patch]]
+address = 0x285CC
+expect = "4eb900f007b2"
+replace = "4e714e714e71"
+comment = "do not wait for the intro sound"
