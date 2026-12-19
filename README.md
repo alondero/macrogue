@@ -128,6 +128,7 @@ not committed.
 | `tests/scripts/` | Hand-written scripts for driving the game manually |
 | `docs/` | Research notes: [randomness and seeding](docs/randomness.md), [dungeon/item/trap/monster generation](docs/dungeon-generation.md) |
 | `tools/bmp2png.py` | Screenshot conversion helper |
+| `tools/bump_centris.py` | Bumps the `centris/` submodule, rebuilds cleanly, and runs tests and `ruff` |
 
 Centris stays generic. Do not add Mac Rogue names, files or tests to the submodule; game-specific
 behaviour belongs in `game.toml` or `hooks.c`.
