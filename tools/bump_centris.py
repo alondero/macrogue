@@ -17,13 +17,21 @@ CENTRIS = os.path.join(ROOT, "centris")
 PACKAGING_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
 
 
-def run(cmd, *, cwd=ROOT, check=True):
+def run(cmd, *, cwd=None, check=True):
     print(f"> {' '.join(cmd)}", flush=True)
-    return subprocess.run(cmd, cwd=cwd, check=check)
+    return subprocess.run(cmd, cwd=ROOT if cwd is None else cwd, check=check)
 
 
-def capture(cmd, *, cwd=ROOT):
-    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+def capture(cmd, *, cwd=None):
+    return subprocess.run(
+        cmd,
+        cwd=ROOT if cwd is None else cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ).stdout.strip()
 
 
 def venv_python():
@@ -48,13 +56,17 @@ def packaging_changed(old_sha, new_sha):
     diff = capture(["git", "diff", "--name-only", old_sha, new_sha], cwd=CENTRIS)
     if not diff:
         return False
-    return any(os.path.basename(line) in PACKAGING_FILES for line in diff.splitlines())
+    return any(line in PACKAGING_FILES for line in diff.splitlines())
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Bump the centris submodule and verify Mac Rogue against it.")
     parser.add_argument("ref", nargs="?", default="origin/main", help="Git ref/commit/tag in centris (default: origin/main)")
-    parser.add_argument("--dry-run", action="store_true", help="Show incoming centris commits without modifying anything")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Fetch and show incoming centris commits without modifying working tree or submodule pointer",
+    )
     parser.add_argument("--install", action="store_true", help="Force pip install -r requirements.txt")
     parser.add_argument("--branch", action="store_true", help="Create and switch to bump/centris-<short-sha>")
     parser.add_argument("--commit", action="store_true", help="Stage and commit the updated centris pointer on success")
@@ -71,9 +83,16 @@ def main(argv=None):
     if not args.dry_run:
         ensure_clean(CENTRIS, "centris submodule")
 
-    old_sha = capture(["git", "rev-parse", "HEAD"], cwd=CENTRIS)
-    run(["git", "fetch", "--tags", "origin"], cwd=CENTRIS)
-    new_sha = capture(["git", "rev-parse", f"{args.ref}^{{commit}}"], cwd=CENTRIS)
+    try:
+        old_sha = capture(["git", "rev-parse", "HEAD"], cwd=CENTRIS)
+        run(["git", "fetch", "--tags", "origin"], cwd=CENTRIS)
+        new_sha = capture(["git", "rev-parse", f"{args.ref}^{{commit}}"], cwd=CENTRIS)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip() if isinstance(exc.stderr, str) else ""
+        msg = f"Git command failed ({' '.join(exc.cmd)})"
+        if detail:
+            msg += f": {detail}"
+        sys.exit(msg)
 
     old_short = old_sha[:8]
     new_short = new_sha[:8]
@@ -94,7 +113,10 @@ def main(argv=None):
 
     if args.branch:
         branch_name = f"bump/centris-{new_short}"
-        run(["git", "checkout", "-b", branch_name])
+        try:
+            run(["git", "checkout", "-b", branch_name])
+        except subprocess.CalledProcessError:
+            sys.exit(f"Could not create branch '{branch_name}'.")
 
     run(["git", "checkout", new_sha], cwd=CENTRIS)
 
