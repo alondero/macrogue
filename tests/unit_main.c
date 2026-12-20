@@ -520,13 +520,13 @@ static void test_main_window_without_close_box_ignores_close(void) {
 static void test_sdl_resize_gutter_is_not_stretched_pixels(void) {
     use_native_windows(1);
     enum { W = 200, H = 60 };
-    uint32_t buf = sys_alloc(W * H * 4);
+    uint32_t buf = LAYOUT_PIXELS_START;
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++)
             PX_WR32(buf + (uint32_t)(y * W + x) * 4, x == W - 1 ? 0xFF0000 : 0x00FF00);
     int id = plat_win_create(0, 0, 1, "Resize Gutter");
     CHECK(id != 0);
-    plat_win_set_frame(id, mkrect(20, 20, 20 + H, 20 + W), buf, W, H);
+    plat_win_set_frame(id, mkrect(20, 20, 20 + H, 20 + W), buf, W, H, 32, 0);
     plat_win_show(id, 1, 1);
     plat_present();
     HWND h = native_window("Resize Gutter");
