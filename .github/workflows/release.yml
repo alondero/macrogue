@@ -129,12 +129,12 @@ jobs:
           CHANGELOG: ${{ inputs.changelog }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          {{
+          {
             printf '%s\n\n' "$CHANGELOG"
             echo "- Windows x64: unpack the .zip and start the .exe."
             echo "- Linux x64: unpack the .tar.gz; README.txt lists the libraries it needs."
-          }} > notes.md
+          } > notes.md
           extra=()
           if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); else extra+=(--latest); fi
           gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Mac Rogue $TAG" --notes-file notes.md "${{ extra[@] }}"
+            --title "Mac Rogue $TAG" --notes-file notes.md "${extra[@]}"
