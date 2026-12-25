@@ -74,6 +74,14 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install Windows build dependencies
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          C:/msys64/usr/bin/pacman.exe -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2
+          echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
+          echo "SDL2_DIR=C:/msys64/mingw64" >> "$GITHUB_ENV"
+
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
