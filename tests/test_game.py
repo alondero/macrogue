@@ -287,6 +287,7 @@ class GameTest(unittest.TestCase):
         self.assertEqual(pixel_at(shot, 240, 342), 0xE1E1E1, "push-button face is not the desktop button colour")
         self.assertEqual(pixel_at(shot, 480, 292), 0xE1E1E1, "pop-up button face is not the desktop button colour")
 
+    @unittest.skipUnless(os.name == "nt", "Windows executable subsystem test")
     def test_game_opens_no_console_window(self):
         with open(EXE, "rb") as f:
             pe = f.read(4096)
