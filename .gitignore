@@ -4,6 +4,7 @@ mac_rogue.image_.sit
 *.image
 *.rsrc
 build/
+dist/
 macrogue.exe
 MacRogueData/
 

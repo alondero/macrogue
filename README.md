@@ -103,6 +103,21 @@ Toolbox calls), `--trace-lag` and `--list-traps`. Script commands are documented
 `centris/docs/porting-guide.md`. `tools/bmp2png.py` converts screenshots to PNG.
 `python -m centris survey .` lists the Toolbox calls the original code uses.
 
+## Releases
+
+The [releases page](https://github.com/alondero/macrogue/releases) has source kits: this repository together with the
+Centris version it is tested against, in one `.zip`. A kit holds no part of Mac Rogue, so there is no
+ready-made program to download. Unpack it, add your own `mac_rogue.image_.sit` and follow the build steps
+above, skipping the `git` commands.
+
+Maintainers publish a kit with *Actions > Release > Run workflow*, which asks for a version tag such as `v1.0.0`.
+The workflow packs the committed files, then checks on Windows and Linux that the kit installs, that the
+runtime and hooks compile and that the build asks for the original game. It cannot run the game tests, so run those
+first.
+
+`python tools/package.py v1.0.0` packs a finished build for your own use. **That package contains the
+original game's code and data: do not share it.**
+
 ## Git worktrees
 
 `.worktreeinclude` prepares worktrees created by Buildmesh and other worktree-aware agent tools.
@@ -126,9 +141,17 @@ not committed.
 | `tests/test_game.py` | Recompiler checks, source-input checks, runtime unit-test driver and scripted game tests |
 | `tests/unit_main.c` | C unit tests linked against the runtime and this game's resources |
 | `tests/scripts/` | Hand-written scripts for driving the game manually |
+| `tools/source_kit.py`, `tools/check_kit.py` | Pack the source kit for a release, and check it without the original game |
+| `tools/package.py` | Packs a finished build for your own use |
 | `docs/` | Research notes: [randomness and seeding](docs/randomness.md), [dungeon/item/trap/monster generation](docs/dungeon-generation.md) |
 | `tools/bmp2png.py` | Screenshot conversion helper |
 | `tools/bump_centris.py` | Bumps the `centris/` submodule, rebuilds cleanly, and runs tests and `ruff` |
 
 Centris stays generic. Do not add Mac Rogue names, files or tests to the submodule; game-specific
 behaviour belongs in `game.toml` or `hooks.c`.
+
+## Licence
+
+The code in this repository is released under the MIT licence; see [LICENSE](LICENSE). The licence does not cover
+Mac Rogue itself, which belongs to its owners and is not included. This project is not affiliated with or
+endorsed by them or by Apple Inc.
