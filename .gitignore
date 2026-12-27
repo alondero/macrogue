@@ -27,3 +27,4 @@ bash.exe.stackdump
 
 # Runtime library copied next to locally built executables
 SDL2.dll
+/macrogue

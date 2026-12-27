@@ -93,6 +93,7 @@ class SourceTest(unittest.TestCase):
                 self.assertEqual(f.read(), extracted)
 
 
+@unittest.skipUnless(os.name == "nt", "tests/unit_main.c drives Win32 windows")
 class RuntimeUnitTest(unittest.TestCase):
     """C tests of the runtime, linked with this game's recompiled code and resources."""
 
@@ -209,8 +210,7 @@ class GameTest(unittest.TestCase):
                     "wait 5", "click 267 190",
                     "waitdialog 474 267 3600",
                     "wait 5", "click 382 298",
-                    "waitpixel 140 148 0000d4", "waitpixel 175 148 0000d4",
-                    "waitpixel 210 148 0000d4", "waitpixel 260 146 0000d4", action, "wait 30"]
+                    "wait 300", action, "wait 30"]
                 r = run_script(f"quit_without_save_script_{n}.txt", lines, data_dir=data)
                 self.assertEqual(r.returncode, 0, r.stderr[-3000:])
                 self.assertNotIn("script: finished", r.stderr, "the score screen did not finish quitting")
@@ -338,7 +338,7 @@ class GameTest(unittest.TestCase):
                 work_left, work_top, _, work_bottom = (int(v) for v in window["work"].split(","))
                 self.assertGreaterEqual(left, work_left, f"{window['title']} frame extends left of the desktop")
                 self.assertGreaterEqual(top, work_top, f"{window['title']} frame extends above the desktop")
-                if window["menu"]:
+                if window["menu"] and os.name == "nt":
                     bar_top, bar_bottom = (int(v) for v in window["bar"].split(","))
                     self.assertGreater(bar_bottom, bar_top, f"{window['title']} menu bar has no height")
                     self.assertGreaterEqual(bar_top, work_top, f"{window['title']} menu bar is off screen")
@@ -352,7 +352,8 @@ class GameTest(unittest.TestCase):
             self.assertEqual((shown[panel]["owner"], shown[panel]["menu"]), ("Mac Rogue", ""), panel)
         for window in shown.values():
             macw, mach = (int(v) for v in window["mac"].split("x"))
-            self.assertEqual(window["client"], f"{macw * 2}x{mach * 2}", window["title"])
+            drawn_menu = 20 if window["menu"] and os.name != "nt" else 0
+            self.assertEqual(window["client"], f"{macw * 2}x{(mach + drawn_menu) * 2}", window["title"])
 
 
 if __name__ == "__main__":

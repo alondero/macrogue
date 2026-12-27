@@ -3,7 +3,7 @@
 name = "Mac Rogue"
 exe = "macrogue"
 data_dir = "MacRogueData"
-default_save = "Rogue.save"
+default_save = "rogue.save"
 
 [source]
 # Your own copy of the game: the StuffIt archive of the 800K floppy image.

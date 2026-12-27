@@ -105,7 +105,8 @@ jobs:
             echo "::error::$ORIGINAL is not in the root of the private repository"
             exit 1
           fi
-          echo "CENTRIS_SOURCE=build/originals/$ORIGINAL" >> "$GITHUB_ENV"
+          mv "build/originals/$ORIGINAL" .
+          rm -rf build/originals
 
       - name: Build
         run: python -m centris build .
