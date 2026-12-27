@@ -95,6 +95,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libsdl2-dev libfreetype-dev
 
+      - name: Install Windows build dependencies
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          C:/msys64/usr/bin/pacman.exe -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2
+          echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
+          echo "SDL2_DIR=C:/msys64/mingw64" >> "$GITHUB_ENV"
+
       - name: Unpack and install the kit
         shell: bash
         run: |
