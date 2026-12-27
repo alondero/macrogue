@@ -105,18 +105,25 @@ Toolbox calls), `--trace-lag` and `--list-traps`. Script commands are documented
 
 ## Releases
 
-The [releases page](https://github.com/alondero/macrogue/releases) has source kits: this repository together with the
-Centris version it is tested against, in one `.zip`. A kit holds no part of Mac Rogue, so there is no
-ready-made program to download. Unpack it, add your own `mac_rogue.image_.sit` and follow the build steps
-above, skipping the `git` commands.
+The [releases page](https://github.com/alondero/macrogue/releases) has ready-made builds for Windows and Linux. They leave out the
+original's pictures, sounds, text and other data, so you need your own copy of `mac_rogue.image_.sit`:
 
-Maintainers publish a kit with *Actions > Release > Run workflow*, which asks for a version tag such as `v1.0.0`.
-The workflow packs the committed files, then checks on Windows and Linux that the kit installs, that the
-runtime and hooks compile and that the build asks for the original game. It cannot run the game tests, so run those
-first.
+1. Unpack the download.
+2. Put `mac_rogue.image_.sit` in its folder, still packed.
+3. Start the game. The first start reads your copy, which can take a minute.
 
-`python tools/package.py v1.0.0` packs a finished build for your own use. **That package contains the
-original game's code and data: do not share it.**
+v0.0.1 predates these builds and holds only source code.
+
+Maintainers publish a release with *Actions > Release > Run workflow*, which asks for a version tag such as `v1.0.0`. The
+workflow builds and tests the game, checks that none of the original's data is in the executable, and checks that the
+download plays like the ordinary build once completed. It takes the original from a private repository, which needs two
+settings under *Settings > Secrets and variables > Actions*:
+
+- the variable `ORIGINALS_REPO`: the private repository with `mac_rogue.image_.sit` in its root, as `owner/name`;
+- the secret `ORIGINALS_PAT`: a fine-grained token that can only read the contents of that repository.
+
+**Do not share the result of an ordinary `centris build`: it contains the original's data.** To make a build you can
+share, run `python -m centris package . v1.0.0` (needs `pip install pyinstaller`).
 
 ## Git worktrees
 
@@ -141,8 +148,6 @@ not committed.
 | `tests/test_game.py` | Recompiler checks, source-input checks, runtime unit-test driver and scripted game tests |
 | `tests/unit_main.c` | C unit tests linked against the runtime and this game's resources |
 | `tests/scripts/` | Hand-written scripts for driving the game manually |
-| `tools/source_kit.py`, `tools/check_kit.py` | Pack the source kit for a release, and check it without the original game |
-| `tools/package.py` | Packs a finished build for your own use |
 | `docs/` | Research notes: [randomness and seeding](docs/randomness.md), [dungeon/item/trap/monster generation](docs/dungeon-generation.md) |
 | `tools/bmp2png.py` | Screenshot conversion helper |
 | `tools/bump_centris.py` | Bumps the `centris/` submodule, rebuilds cleanly, and runs tests and `ruff` |

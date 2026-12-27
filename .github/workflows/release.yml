@@ -1,9 +1,11 @@
 name: Release
 
-# Publishes the project as a source kit: this repository together with its pinned Centris version.
+# Builds the game from the original in a private repository, tests it, and publishes an executable that
+# leaves the original's resources and data out. Players complete it with their own copy.
 #
-# The kit holds no game code or data, and neither does this workflow. Players build the program from
-# their own copy of the original game, so finished builds are never published here.
+# Settings > Secrets and variables > Actions needs:
+#   variable ORIGINALS_REPO   the private repository that holds mac_rogue.image_.sit, as owner/name
+#   secret   ORIGINALS_PAT    a fine-grained token that can read the contents of that repository only
 
 on:
   workflow_dispatch:
@@ -23,10 +25,41 @@ on:
 permissions:
   contents: read
 
+env:
+  ORIGINAL: "mac_rogue.image_.sit"
+
 jobs:
-  package:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    steps:
+      - name: Check the tag and the settings
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          ORIGINALS_REPO: ${{ vars.ORIGINALS_REPO }}
+          ORIGINALS_PAT: ${{ secrets.ORIGINALS_PAT }}
+        run: |
+          if [ -z "$ORIGINALS_REPO" ] || [ -z "$ORIGINALS_PAT" ]; then
+            echo "::error::Set the variable ORIGINALS_REPO and the secret ORIGINALS_PAT (see README.md, Releases)"
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag must look like v1.0.0"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Git tag $TAG already exists. Choose a new tag."
+            exit 1
+          fi
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,63 +70,11 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Check the tag
-        env:
-          TAG: ${{ inputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::The tag must look like v1.0.0"
-            exit 1
-          fi
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::Release $TAG already exists"
-            exit 1
-          fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "::error::Git tag $TAG already exists. Choose a new tag."
-            exit 1
-          fi
-
-      - name: Lint
-        run: |
-          python -m pip install ruff==0.14.14
-          python -m ruff check .
-
-      - name: Package
-        env:
-          TAG: ${{ inputs.tag }}
-        run: python tools/source_kit.py "$TAG"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kit
-          path: dist/*.zip
-          if-no-files-found: error
-          retention-days: 7
-
-  check:
-    needs: package
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: kit
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libsdl2-dev libfreetype-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libsdl2-dev libfreetype-dev fontconfig fonts-liberation unar
 
       - name: Install Windows build dependencies
         if: runner.os == 'Windows'
@@ -103,33 +84,60 @@ jobs:
           echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
           echo "SDL2_DIR=C:/msys64/mingw64" >> "$GITHUB_ENV"
 
-      - name: Unpack and install the kit
+      - name: Install Python dependencies
+        run: python -m pip install -e ./centris -r requirements.txt "pyinstaller>=6"
+
+      - name: Lint
+        run: python -m ruff check .
+
+      - name: Fetch the original game
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.ORIGINALS_REPO }}
+          token: ${{ secrets.ORIGINALS_PAT }}
+          path: build/originals
+          persist-credentials: false
+
+      - name: Find the original game
         shell: bash
         run: |
-          python -m zipfile -e ./*.zip .
-          rm ./*.zip
-          mv ./*-source kit
-          cd kit
-          python -m pip install -e ./centris -r requirements.txt
+          if [ ! -f "build/originals/$ORIGINAL" ]; then
+            echo "::error::$ORIGINAL is not in the root of the private repository"
+            exit 1
+          fi
+          echo "CENTRIS_SOURCE=build/originals/$ORIGINAL" >> "$GITHUB_ENV"
 
-      - name: Compile the runtime
-        working-directory: kit
-        run: python -m centris check-runtime
+      - name: Build
+        run: python -m centris build .
 
-      - name: Check the project
-        working-directory: kit
-        run: python tools/check_kit.py
+      - name: Test
+        run: python -m unittest discover -s tests -v
+
+      - name: Package without the original
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: python -m centris package . "$TAG"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
 
   release:
-    needs: check
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: kit
           path: packages
+          merge-multiple: true
 
       - name: Publish the release
         env:
@@ -140,9 +148,11 @@ jobs:
         run: |
           {
             printf '%s\n\n' "$CHANGELOG"
-            echo "**You need your own copy of the original game** (\`mac_rogue.image_.sit\`). It is not included."
-            echo "Unpack the source kit, put that file in its folder and follow README.md. The kit already contains"
-            echo "Centris; the \"Source code\" downloads that GitHub adds below do not."
+            echo "**You need your own copy of the original game**, \`$ORIGINAL\`. It is not included."
+            echo
+            echo "1. Unpack the download for your system."
+            echo "2. Put \`$ORIGINAL\` in the folder, still packed."
+            echo "3. Start the game. The first start reads your copy, which can take a minute."
           } > notes.md
           extra=()
           if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); else extra+=(--latest); fi
