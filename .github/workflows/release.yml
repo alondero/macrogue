@@ -6,6 +6,8 @@ name: Release
 # Settings > Secrets and variables > Actions needs:
 #   variable ORIGINALS_REPO   the private repository that holds mac_rogue.image_.sit, as owner/name
 #   secret   ORIGINALS_PAT    a fine-grained token that can read the contents of that repository only
+#   secret   ANDROID_KEYSTORE            the key that signs the Android app, a keystore file in base64
+#   secret   ANDROID_KEYSTORE_PASSWORD   its password
 
 on:
   workflow_dispatch:
@@ -38,9 +40,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ORIGINALS_REPO: ${{ vars.ORIGINALS_REPO }}
           ORIGINALS_PAT: ${{ secrets.ORIGINALS_PAT }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$ORIGINALS_REPO" ] || [ -z "$ORIGINALS_PAT" ]; then
             echo "::error::Set the variable ORIGINALS_REPO and the secret ORIGINALS_PAT (see README.md, Releases)"
+            exit 1
+          fi
+          if [ -z "$ANDROID_KEYSTORE" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Set the secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD (see README.md, Releases)"
             exit 1
           fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -133,8 +141,74 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unar
+          python -m pip install -e ./centris -r requirements.txt
+
+      - name: Fetch the original game
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.ORIGINALS_REPO }}
+          token: ${{ secrets.ORIGINALS_PAT }}
+          path: build/originals
+          persist-credentials: false
+
+      - name: Find the original game
+        run: |
+          if [ ! -f "build/originals/$ORIGINAL" ]; then
+            echo "::error::$ORIGINAL is not in the root of the private repository"
+            exit 1
+          fi
+          mv "build/originals/$ORIGINAL" .
+          rm -rf build/originals
+
+      # Android installs an update only if its version code is higher: v1.2.3 becomes 1002003.
+      - name: Set the version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          IFS=. read -r major minor patch <<< "${TAG#v}"
+          printf '[android]\nversion_name = "%s"\nversion_code = %d\n' "${TAG#v}" \
+            "$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))" > game.local.toml
+
+      - name: Build an app without the original
+        env:
+          TAG: ${{ inputs.tag }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          CENTRIS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export CENTRIS_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          base64 --decode <<< "$ANDROID_KEYSTORE" > "$CENTRIS_KEYSTORE"
+          python -m centris android .
+          rm "$CENTRIS_KEYSTORE"
+          mkdir -p dist
+          mv macrogue.apk "dist/macrogue-$TAG-android-arm64.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -158,6 +232,8 @@ jobs:
             echo "1. Unpack the download for your system."
             echo "2. Put \`$ORIGINAL\` in the folder, still packed."
             echo "3. Start the game. The first start reads your copy, which can take a minute."
+            echo
+            echo "On Android (5.0 or later, 64-bit ARM), install the \`.apk\` instead. It asks for \`$ORIGINAL\` when it first starts."
           } > notes.md
           extra=()
           if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); else extra+=(--latest); fi
