@@ -23,3 +23,6 @@ address = 0x285CC
 expect = "4eb900f007b2"
 replace = "4e714e714e71"
 comment = "do not wait for the intro sound"
+
+[android]
+icon = "original"

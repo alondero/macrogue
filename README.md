@@ -112,7 +112,8 @@ original's pictures, sounds, text and other data, so you need your own copy of `
 2. Put `mac_rogue.image_.sit` in its folder, still packed.
 3. Start the game. The first start reads your copy, which can take a minute.
 
-On Android (5.0 or later, 64-bit ARM), install the `.apk` instead. It asks for `mac_rogue.image_.sit` when it first starts.
+On Android (5.0 or later, 64-bit ARM), install the `.apk` instead. It asks for `mac_rogue.image_.sit` when it first starts. Its icon is the
+original's, the only picture from it that the app holds.
 
 v0.0.1 predates these builds and holds only source code.
 
