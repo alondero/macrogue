@@ -5,6 +5,8 @@ mac_rogue.image_.sit
 *.rsrc
 build/
 dist/
+*.apk
+*.keystore
 macrogue.exe
 MacRogueData/
 

@@ -105,22 +105,33 @@ Toolbox calls), `--trace-lag` and `--list-traps`. Script commands are documented
 
 ## Releases
 
-The [releases page](https://github.com/alondero/macrogue/releases) has ready-made builds for Windows and Linux. They leave out the
+The [releases page](https://github.com/alondero/macrogue/releases) has ready-made builds for Windows, Linux and Android. They leave out the
 original's pictures, sounds, text and other data, so you need your own copy of `mac_rogue.image_.sit`:
 
 1. Unpack the download.
 2. Put `mac_rogue.image_.sit` in its folder, still packed.
 3. Start the game. The first start reads your copy, which can take a minute.
 
+On Android (5.0 or later, 64-bit ARM), install the `.apk` instead. It asks for `mac_rogue.image_.sit` when it first starts.
+
 v0.0.1 predates these builds and holds only source code.
 
 Maintainers publish a release with *Actions > Release > Run workflow*, which asks for a version tag such as `v1.0.0`. The
 workflow builds and tests the game, checks that none of the original's data is in the executable, and checks that the
-download plays like the ordinary build once completed. It takes the original from a private repository, which needs two
-settings under *Settings > Secrets and variables > Actions*:
+download plays like the ordinary build once completed. It takes the original from a private repository, which needs the
+first two of these settings under *Settings > Secrets and variables > Actions*:
 
 - the variable `ORIGINALS_REPO`: the private repository with `mac_rogue.image_.sit` in its root, as `owner/name`;
-- the secret `ORIGINALS_PAT`: a fine-grained token that can only read the contents of that repository.
+- the secret `ORIGINALS_PAT`: a fine-grained token that can only read the contents of that repository;
+- the secret `ANDROID_KEYSTORE`: the key that signs the Android app, as a keystore file in base64;
+- the secret `ANDROID_KEYSTORE_PASSWORD`: its password.
+
+Make the keystore once and keep a copy of it: Android installs an update only if it has the same key.
+
+```sh
+keytool -genkeypair -keystore release.keystore -storetype PKCS12 -alias release -keyalg RSA -keysize 4096 -validity 20000 -dname "CN=release"
+base64 -w0 release.keystore
+```
 
 **Do not share the result of an ordinary `centris build`: it contains the original's data.** To make a build you can
 share, run `python -m centris package . v1.0.0` (needs `pip install pyinstaller`).
