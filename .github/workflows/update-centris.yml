@@ -7,6 +7,8 @@ on:
   schedule:
     - cron: "13 4 * * *"
   workflow_dispatch:
+  push:
+    branches: [claude/dreamy-gauss-c2z6uu]
 
 concurrency: update-centris
 
@@ -16,7 +18,7 @@ permissions:
 
 jobs:
   update:
-    uses: alondero/centris/.github/workflows/update-program.yml@main
+    uses: alondero/centris/.github/workflows/update-program.yml@claude/dreamy-gauss-c2z6uu
     with:
       originals: ${{ vars.ORIGINALS_REPO }}
     secrets:
