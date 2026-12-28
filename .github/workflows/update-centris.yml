@@ -1,0 +1,23 @@
+name: Update centris
+
+# Every day: if a newer centris passed its checks, builds and tests the game with it, and commits it to this
+# branch if that works. If not, an issue says so and the game keeps the version it has.
+
+on:
+  schedule:
+    - cron: "13 4 * * *"
+  workflow_dispatch:
+
+concurrency: update-centris
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  update:
+    uses: alondero/centris/.github/workflows/update-program.yml@main
+    with:
+      originals: ${{ vars.ORIGINALS_REPO }}
+    secrets:
+      ORIGINALS_PAT: ${{ secrets.ORIGINALS_PAT }}
